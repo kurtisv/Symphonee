@@ -6,7 +6,10 @@
   var status = document.getElementById('status');
   var buttons = Array.prototype.slice.call(document.querySelectorAll('.nav-bar .col'));
   var homeTimer = null;
+  var leave = null; // nettoyage de la page module affichee (WebSocket, minuteries, zone de saisie)
   var current = 'home';
+  var UI = window.SymUI; // composants (mobile-ui.js)
+  var SH = window.SymHome; // modele de l'Accueil (mobile-home-model.js)
   // Page modules written as separate small files register here: window.SymMobilePages.<name> = function (M, ...) {...}
   window.SymMobilePages = window.SymMobilePages || {};
 
@@ -40,6 +43,15 @@
   function loading() { var d = h('div'); d.appendChild(muted('Chargement...')); return d; }
   function clip(s, n) { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n - 1) + '...' : s; }
   function hhmm(ts) { var d = new Date(ts); return isNaN(d) ? '' : d.toLocaleTimeString('fr-CA', { hour: '2-digit', minute: '2-digit' }); }
+  // Heure seule si c'est aujourd'hui, « Hier » ou la date sinon : jamais une heure sans son jour.
+  function when(ts) {
+    var d = new Date(ts); if (!ts || isNaN(d)) return '';
+    var t = hhmm(ts), now = new Date(), day = function (x) { return new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(); };
+    var diff = Math.round((day(now) - day(d)) / 86400000);
+    if (diff === 0) return t;
+    if (diff === 1) return 'Hier ' + t;
+    return d.toLocaleDateString('fr-CA', { day: 'numeric', month: 'short' }) + ' ' + t;
+  }
   function arr(x, keys) {
     if (Array.isArray(x)) return x;
     if (x && typeof x === 'object') for (var i = 0; i < (keys || []).length; i++) if (Array.isArray(x[keys[i]])) return x[keys[i]];
@@ -59,355 +71,350 @@
   function quiet(p) { return p.catch(function (e) { if (e && e.message === 'session') throw e; return null; }); }
 
   // ---------- Accueil ----------
-  function renderHome(box, d) {
-    box.replaceChildren();
-    var pend = arr(d.pending);
-    if (pend.length) {
-      var w = card('A valider sur le PC', list(pend.map(function (p) { return row((p.action && p.action.type) || '?', clip(p.action && p.action.value, 90)); })));
-      w.className += ' warn';
-      box.appendChild(w);
+  // Tout ce qui est affiche vient d'une reponse reelle du PC. Une source qui ne repond pas est signalee « Indisponible » ; rien n'est devine.
+  // Une decision attend l'utilisateur seulement tant qu'elle est ouverte ; une decision deja repondue attend la reprise du pilote, pas l'utilisateur.
+  function isOpen(it) { return it && (it.status === 'waiting' || it.status === 'conflict'); }
+  function nf(n) { return typeof n === 'number' && isFinite(n) ? n.toLocaleString('fr-CA') : null; }
+  function ledgerKind(outcome) { var k = UI.statusKind(outcome).kind; return k === 'idle' ? 'wait' : k; }
+
+  // L'Accueil repond a quatre questions en moins de cinq secondes : que fait Symphonee, qu'a-t-il termine, pourquoi est-il arrete, que fera-t-il ensuite.
+  // Le calcul est dans mobile-home-model.js (SymHome) ; ici seulement la lecture des sources et le dessin.
+  var homeState = { period: 'today', panel: null };
+  var HOME_SRC = [['facts', '/api/mind/home-facts'], ['agents', '/api/orchestrator/agents'], ['tasks', '/api/orchestrator/tasks'], ['decisions', '/api/mind/autopilot/decisions'],
+    ['dayPlan', '/api/mind/day-plan'], ['jobs', '/api/jobs'], ['pending', '/api/permissions/pending']];
+
+  function sectionTitle(text, icon) { var t = h('div', 'section-t'); if (icon) t.appendChild(UI.icon(icon, 16)); t.appendChild(h('span', null, text)); return t; }
+  function kv(label, value) { var r = h('div', 'kv'); r.appendChild(h('span', 'kv-l', label)); var v = h('span', 'kv-v'); if (value && value.nodeType) v.appendChild(value); else v.textContent = String(value == null ? '—' : value); r.appendChild(v); return r; }
+  function pillFor(kind, text, live) { return UI.pill(kind, text, live); }
+
+  function periodBar(model, box) {
+    var bar = h('div', 'seg'); bar.setAttribute('role', 'tablist'); bar.setAttribute('aria-label', 'Période');
+    [['today', 'Aujourd’hui'], ['7d', '7 jours'], ['30d', '30 jours']].forEach(function (p) {
+      var b = h('button', 'seg-b' + (homeState.period === p[0] ? ' on' : ''), p[1]); b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', homeState.period === p[0] ? 'true' : 'false');
+      b.addEventListener('click', function () { homeState.period = p[0]; homeState.panel = null; loadHome(box); });
+      bar.appendChild(b);
+    });
+    return bar;
+  }
+
+  function dashboard(k) {
+    var c = h('section', 'card hero');
+    var head = h('div', 'card-head'); head.appendChild(h('h2', null, 'Tableau de bord')); head.appendChild(h('span', 'small', k.periodLabel)); c.appendChild(head);
+    var w = k.work;
+    c.appendChild(UI.stats([
+      ['Terminées · ' + k.periodLabel.toLowerCase(), k.completed, 'ok'], ['En cours', k.running, 'info'], ['En attente', k.waiting, 'wait'], ['Bloquées', k.blocked, k.blocked ? 'err' : 'ok'],
+      ['Terminaux connectés', k.terminals, 'info'], ['Temps de travail autonome', w ? (w.atLeast ? '≥ ' : '') + w.text : null, 'learn']
+    ]));
+    var notes = k.notes.slice();
+    if (w && w.atLeast) notes.push('≥ : temps mesuré depuis ' + SH.dayHm(w.since, Date.now()) + ' (démarrage de Symphonee) ; la durée avant cette heure n’est pas conservée.');
+    if (!w) notes.push('Temps de travail autonome : non mesurable (aucune tâche terminée mesurée sur cette période).');
+    notes.push('« En cours », « En attente » et « Bloquées » montrent l’état actuel ; seule « Terminées » suit la période.');
+    notes.forEach(function (n) { c.appendChild(h('div', 'small note', n)); });
+    return c;
+  }
+
+  var SHORT = { 'Découverte': 'Recherche', 'Revue du plan': 'Plan', 'Implémentation': 'Code', 'Vérification locale': 'Tests', 'Revue de code': 'Revue' };
+  function stepper(m) {
+    var wrap = h('div', 'steps');
+    m.steps.forEach(function (label, i) {
+      var state = i < m.stepIndex ? 'done' : i === m.stepIndex ? (m.parked ? 'pause' : 'now') : 'todo';
+      var s = h('div', 'stp ' + state); s.appendChild(h('span', 'st')); s.appendChild(h('span', 'stl', SHORT[label] || label)); wrap.appendChild(s);
+    });
+    return wrap;
+  }
+  function missionCard(m) {
+    var c = h('section', 'card mission' + (m.parked ? ' parked' : ''));
+    var head = h('div', 'card-head'); head.appendChild(h('h2', null, m.project)); head.appendChild(m.parked ? pillFor('wait', 'En pause') : pillFor('info', 'En cours', true)); c.appendChild(head);
+    c.appendChild(h('p', 'mission-obj', m.title || m.objective || 'Objectif indisponible.'));
+    if (m.title && m.objective && m.objective !== m.title) {
+      var det = h('div', 'mission-detail clamp3', m.objective), more = h('button', 'link', 'Voir le détail'); more.type = 'button';
+      more.addEventListener('click', function () { var open = det.className.indexOf('clamp3') < 0; det.className = open ? 'mission-detail clamp3' : 'mission-detail'; more.textContent = open ? 'Voir le détail' : 'Réduire'; });
+      c.appendChild(det); c.appendChild(more);
     }
-    var st = (d.stats && d.stats.stats) || {};
-    box.appendChild(card('Le PC', list([
-      row('Etat', 'en ligne'),
-      row('Mind', (st.nodes || 0) + ' noeuds, ' + (st.edges || 0) + ' liens'),
-      row('Mis a jour', hhmm(Date.now()))
-    ])));
-    var agents = arr(d.agents);
-    box.appendChild(card('Terminaux et agents (' + agents.length + ')', list(agents.map(function (a) { return row(a.termId, a.cols + 'x' + a.rows + (a.alive ? '' : ' - arrete')); }), 'Aucun terminal.')));
-    var tasks = arr(d.tasks, ['tasks']);
-    box.appendChild(card('Taches (' + tasks.length + ')', list(tasks.slice(0, 6).map(function (t) { return row(clip(t.cli || t.type || t.id, 24), t.state || t.status || ''); }), 'Aucune tache en cours.')));
-    var pilots = arr(d.pilots, ['pilots']);
-    box.appendChild(card('Autopilotes', list(pilots.map(function (p) {
-      var t = p.today || {};
-      return row(p.label || p.pilot, (p.status || '') + ' - ' + (t.completed || 0) + ' fait(s)');
-    }), 'Aucun autopilote.')));
-    var jobs = arr(d.jobs);
-    box.appendChild(card('Boucles planifiees', list(jobs.slice(0, 8).map(function (j) {
-      return row(clip(j.name || j.id, 36), (j.enabled === false ? 'desactivee' : j.schedule || ''));
-    }), 'Aucune boucle planifiee.')));
-    var errs = arr(d.ledger, ['entries']).filter(function (e) { return e.outcome && e.outcome !== 'ok'; }).slice(0, 6);
-    box.appendChild(card('Erreurs recentes', list(errs.map(function (e) { return row(hhmm(e.ts) + ' ' + clip(e.action || e.resource, 30), e.outcome); }), 'Aucune erreur recente.')));
+    if (m.steps.length && m.stepIndex >= 0) c.appendChild(stepper(m));
+    var ai = m.agent ? SH.aiOf(m.agent) : null, names = { qwen: 'Qwen (local)', claude: 'Claude', codex: 'Codex' };
+    c.appendChild(kv('Agent responsable', m.agent ? names[ai] || m.agent : 'Aucun (pause)'));
+    c.appendChild(kv('Étape', m.stageLabel + (m.since ? ' · mission depuis ' + SH.hm(m.since) : '')));
+    var at = m.attempts, parts = [];
+    if (at.repairsMax !== null) parts.push('Réparations ' + at.repairs + ' / ' + at.repairsMax);
+    if (at.planRevisionsMax !== null) parts.push('révisions du plan ' + at.planRevisions + ' / ' + at.planRevisionsMax);
+    if (parts.length) c.appendChild(kv('Tentatives', parts.join(' · ')));
+    var res = h('div', 'pills');
+    m.results.checks.forEach(function (x) { res.appendChild(UI.pill(x.ok ? 'ok' : 'err', (x.ok ? '✓ ' : '✗ ') + x.name)); });
+    if (m.results.verifyRunning) res.appendChild(UI.pill('info', 'Vérification en cours' + (m.results.verifyCurrent ? ' : ' + m.results.verifyCurrent : ''), true));
+    if (m.results.verdict) res.appendChild(UI.pill(m.results.verdict === 'PASS' ? 'ok' : 'err', 'Codex : ' + (m.results.verdict === 'PASS' ? 'validé' : m.results.verdict === 'FAIL' ? 'refusé' : m.results.verdict)));
+    c.appendChild(kv('Résultats', res.children.length ? res : 'Aucun résultat pour cette étape.'));
+    c.appendChild(kv('Ensuite (prévu)', m.next || 'Non déterminé'));
+    return c;
+  }
+  function missionsBlock(ms) {
+    var d = h('div');
+    d.appendChild(sectionTitle('Mission actuelle', 'bolt'));
+    if (!ms) { d.appendChild(card('Missions', UI.unavailable('Missions indisponibles : l’état des autopilotes n’a pas pu être lu.'))); return d; }
+    ms.active.forEach(function (m) { d.appendChild(missionCard(m)); });
+    if (!ms.active.length) {
+      var c = h('section', 'card'); c.appendChild(h('h2', null, 'Aucune mission active'));
+      ms.idle.forEach(function (i) {
+        var e = h('div', 'pilot'), hd = h('div', 'pilot-head'); hd.appendChild(h('div', 'pilot-name', i.project)); hd.appendChild(pillFor('idle', 'Inactif')); e.appendChild(hd);
+        e.appendChild(h('div', 'pilot-why', i.reason));
+        if (i.next) e.appendChild(h('div', 'small', i.next + (i.queue > 1 ? ' (+ ' + (i.queue - 1) + ' en file)' : '')));
+        c.appendChild(e);
+      });
+      if (!ms.idle.length) c.appendChild(muted('Aucun autopilote configuré.'));
+      d.appendChild(c);
+    }
+    return d;
+  }
+
+  function aiCard(a) {
+    var c = h('section', 'card ai ai-' + a.id), head = h('div', 'card-head');
+    var t = h('div', 'ai-t'); t.appendChild(h('h2', null, a.name)); t.appendChild(h('div', 'small', a.role)); head.appendChild(t);
+    head.appendChild(pillFor(a.availability.kind, a.availability.kind === 'ok' ? 'Disponible' : a.availability.kind === 'err' ? 'Indisponible' : a.availability.kind === 'wait' ? 'Limité' : 'Inconnu'));
+    c.appendChild(head);
+    c.appendChild(h('p', 'ai-av', a.availability.text));
+    c.appendChild(kv('Mission', a.mission));
+    c.appendChild(kv('Dernière activité', a.lastActivity ? SH.dayHm(a.lastActivity.at, Date.now()) + ' · ' + a.lastActivity.text : 'Aucune activité enregistrée'));
+    if (a.limits.length) {
+      var ul = h('ul', 'limits'), shown = a.limits.slice(0, 2), rest = a.limits.slice(2);
+      shown.forEach(function (l) { ul.appendChild(h('li', null, l)); });
+      c.appendChild(h('div', 'kv-l small', 'Limitations connues'));
+      c.appendChild(ul);
+      if (rest.length) {
+        var more = h('ul', 'limits'); more.hidden = true; rest.forEach(function (l) { more.appendChild(h('li', null, l)); });
+        var b = h('button', 'link', 'Voir ' + rest.length + ' de plus'); b.type = 'button';
+        b.addEventListener('click', function () { more.hidden = !more.hidden; b.textContent = more.hidden ? 'Voir ' + rest.length + ' de plus' : 'Réduire'; });
+        c.appendChild(more); c.appendChild(b);
+      }
+    }
+    return c;
+  }
+  function aisBlock(list) {
+    var d = h('div'); d.appendChild(sectionTitle('État des intelligences artificielles', 'mind'));
+    list.forEach(function (a) { d.appendChild(aiCard(a)); });
+    return d;
+  }
+
+  function alertCard(a) {
+    var box = h('div', 'alert ' + a.level); box.setAttribute('role', a.level === 'err' ? 'alert' : 'status');
+    box.appendChild(UI.icon(a.level === 'err' || a.level === 'wait' ? 'alert' : 'info', 20));
+    var b = h('div', 'alert-body'); b.appendChild(h('div', 'alert-t', a.title));
+    [['Cause', a.cause], ['Conséquence', a.consequence], ['Solution', a.solution]].forEach(function (x) { var l = h('div', 'alert-line'); l.appendChild(h('b', null, x[0] + ' : ')); l.appendChild(document.createTextNode(x[1])); b.appendChild(l); });
+    if (a.action) { var btn = h('button', 'btn primary', a.action.label); btn.type = 'button'; btn.addEventListener('click', function () { go(a.action.go, a.id === 'decisions' ? 'decisions' : undefined); }); b.appendChild(btn); }
+    box.appendChild(b);
+    return box;
+  }
+  function alertsBlock(list) {
+    var d = h('div'); d.id = 'alerts-anchor'; d.appendChild(sectionTitle('Alertes prioritaires', 'alert'));
+    if (!list.length) d.appendChild(UI.alertBox('ok', 'Aucune alerte', 'Rien ne demande votre attention en ce moment.'));
+    else list.slice(0, 6).forEach(function (a) { d.appendChild(alertCard(a)); });
+    if (list.length > 6) d.appendChild(h('div', 'small', '+ ' + (list.length - 6) + ' autres alertes moins urgentes.'));
+    return d;
+  }
+
+  function activityBlock(rows) {
+    var d = h('div'); d.appendChild(sectionTitle('Activité récente', 'activity'));
+    var c = h('section', 'card');
+    if (!rows) c.appendChild(UI.unavailable('Activité indisponible.'));
+    else c.appendChild(UI.timeline(rows.map(function (r) { return { time: SH.dayHm(r.at, Date.now()), title: r.action, text: r.agent + ' · ' + r.project + ' · ' + r.result.label, kind: r.result.kind === 'idle' ? '' : r.result.kind }; }), 'Aucune activité enregistrée.'));
+    d.appendChild(c); return d;
+  }
+
+  function panelFinished(model) {
+    var c = h('section', 'card'); c.appendChild(h('h2', null, 'Missions terminées · ' + model.kpis.periodLabel.toLowerCase()));
+    if (!model.finished) c.appendChild(UI.unavailable('Historique indisponible.'));
+    else if (!model.finished.length) c.appendChild(muted('Aucune mission terminée sur cette période.'));
+    else model.finished.slice(0, 15).forEach(function (f) {
+      var e = h('div', 'pilot'), hd = h('div', 'pilot-head'); hd.appendChild(h('div', 'pilot-name', clip(f.title, 90))); hd.appendChild(UI.pill('ok', 'Terminée')); e.appendChild(hd);
+      e.appendChild(h('div', 'pilot-sub', f.project + ' · ' + SH.dayHm(f.at, Date.now()) + (f.commit ? ' · commit ' + f.commit : '') + (f.repairs ? ' · ' + f.repairs + ' réparation(s)' : '')));
+      if (f.checks.length) { var p = h('div', 'pills'); f.checks.forEach(function (x) { p.appendChild(UI.pill('ok', '✓ ' + x)); }); e.appendChild(p); }
+      c.appendChild(e);
+    });
+    return c;
+  }
+  function panelBlocked(model) {
+    var c = h('section', 'card'); c.appendChild(h('h2', null, 'Blocages'));
+    var bl = model.alerts.filter(function (a) { return a.level !== 'info' && !/^(partial|offline)$/.test(a.id); });
+    if (!bl.length) c.appendChild(UI.alertBox('ok', 'Aucun blocage', 'Aucune tâche n’attend une limite, une décision ou une validation.'));
+    else bl.forEach(function (a) { c.appendChild(alertCard(a)); });
+    return c;
+  }
+  function quickBlock(model, inp, box) {
+    var d = h('div'); d.appendChild(sectionTitle('Actions rapides', 'bolt'));
+    var openDec = inp.decisions ? arr(inp.decisions, ['items']).filter(isOpen).length : null, k = model.kpis;
+    var grid = h('div', 'quick');
+    function tile(icon, label, sub, fn, on) {
+      var b = h('button', 'qk' + (on ? ' on' : '')); b.type = 'button'; b.appendChild(UI.icon(icon, 22)); b.appendChild(h('span', 'qk-l', label)); b.appendChild(h('span', 'qk-s', sub)); b.addEventListener('click', fn); grid.appendChild(b);
+    }
+    tile('terminal', 'Terminaux', k.terminals === null ? 'indisponible' : k.terminals + ' connecté' + (k.terminals > 1 ? 's' : ''), function () { go('terminal'); });
+    tile('check', 'Décisions', openDec === null ? 'indisponible' : openDec + ' à traiter', function () { go('autopilotes', 'decisions'); });
+    tile('activity', 'Missions terminées', k.completed === null ? 'indisponible' : k.completed + ' · ' + k.periodLabel.toLowerCase(), function () { homeState.panel = homeState.panel === 'done' ? null : 'done'; renderHome(box, model, inp); }, homeState.panel === 'done');
+    tile('alert', 'Blocages', k.blocked === null ? 'indisponible' : k.blocked + ' en cours', function () { homeState.panel = homeState.panel === 'blocked' ? null : 'blocked'; renderHome(box, model, inp); }, homeState.panel === 'blocked');
+    d.appendChild(grid);
+    if (homeState.panel === 'done') d.appendChild(panelFinished(model)); else if (homeState.panel === 'blocked') d.appendChild(panelBlocked(model));
+    d.appendChild(h('div', 'small note', 'Démarrer, arrêter ou régler un autopilote se fait depuis le PC : le téléphone consulte, ouvre les terminaux et répond aux décisions.'));
+    return d;
+  }
+
+  function updateHeader(hd, n) {
+    var kind = hd.connection.kind;
+    status.textContent = kind === 'ok' ? 'Connecté' : kind === 'wait' ? 'Partiel' : hd.connection.text === 'Session expirée' ? 'Session expirée' : 'Hors ligne';
+    status.className = kind === 'ok' ? 'ok' : kind === 'wait' ? 'wait' : 'err';
+    var sync = document.getElementById('sync'); if (sync) sync.textContent = hd.syncAt ? 'Synchro ' + SH.hm(hd.syncAt) : 'Aucune synchro';
+    var cnt = document.getElementById('bellCount'); if (cnt) { cnt.textContent = n ? String(n) : ''; cnt.hidden = !n; }
+  }
+
+  // Les quatre questions de l'Accueil, en quatre lignes, avant tout le reste.
+  function glance(rows) {
+    var c = h('section', 'card glance'), ic = { doing: 'bolt', done: 'check', stopped: 'clock', next: 'chevron' };
+    rows.forEach(function (r) {
+      var e = h('div', 'gl-row'); e.appendChild(UI.icon(ic[r.id] || 'info', 18, 'gl-ico ' + r.kind));
+      var b = h('div', 'gl-b'); b.appendChild(h('div', 'gl-l', r.label)); b.appendChild(h('div', 'gl-t', r.text)); e.appendChild(b); c.appendChild(e);
+    });
+    return c;
+  }
+
+  function renderHome(box, model, inp) {
+    box.replaceChildren();
+    if (model.summary) box.appendChild(glance(model.summary));
+    box.appendChild(periodBar(model, box));
+    box.appendChild(dashboard(model.kpis));
+    box.appendChild(missionsBlock(model.missions));
+    box.appendChild(aisBlock(model.ais));
+    box.appendChild(alertsBlock(model.alerts));
+    box.appendChild(activityBlock(model.activity));
+    box.appendChild(quickBlock(model, inp, box));
   }
 
   function loadHome(box) {
-    return Promise.all([
-      quiet(getJson('/api/orchestrator/agents')), quiet(getJson('/api/orchestrator/tasks')), quiet(getJson('/api/mind/autopilots')),
-      quiet(getJson('/api/jobs')), quiet(getJson('/api/ledger?limit=40')), quiet(getJson('/api/permissions/pending')), quiet(getJson('/api/mind/stats'))
-    ]).then(function (r) {
+    return Promise.all(HOME_SRC.map(function (s) { return quiet(getJson(s[1])); })).then(function (r) {
       if (current !== 'home') return;
-      renderHome(box, { agents: r[0], tasks: r[1], pilots: r[2], jobs: r[3], ledger: r[4], pending: r[5], stats: r[6] });
-      var np = arr(r[5]).length;
-      status.textContent = np ? 'en ligne - ' + np + ' a valider sur le PC' : 'en ligne';
+      var inp = { now: Date.now(), syncAt: Date.now() };
+      HOME_SRC.forEach(function (s, i) {
+        var v = r[i];
+        if (v && typeof v === 'object' && !Array.isArray(v) && v.error && s[0] !== 'dayPlan') v = null; // une reponse d'erreur n'est pas une donnee
+        if (s[0] === 'agents') v = v ? arr(v) : null; else if (s[0] === 'tasks') v = v ? arr(v, ['tasks']) : null; else if (s[0] === 'jobs' || s[0] === 'pending') v = v ? arr(v) : null;
+        inp[s[0]] = v === undefined ? null : v;
+      });
+      var model = SH.build(inp, { period: homeState.period });
+      renderHome(box, model, inp);
+      updateHeader(model.header, model.header.notifications);
     }).catch(function (e) {
       if (e && e.message === 'session') return;
-      status.textContent = 'hors ligne';
+      status.textContent = 'Hors ligne'; status.className = 'err';
     });
   }
 
   function showHome() {
     var box = h('div');
-    box.appendChild(muted('Chargement...'));
+    box.appendChild(muted('Chargement…'));
     content.replaceChildren(box);
     loadHome(box);
     homeTimer = setInterval(function () { if (current === 'home') loadHome(box); }, 10000);
   }
 
   // ---------- Terminal ----------
-  var T = { ws: null, timer: null, retry: 0, cur: null, picked: false, list: [], buf: {}, size: {}, xt: null, host: null, chips: null, note: null, fallback: null };
-  var MAX_BUF = 120000;
-
-  function plain(s) {
-    return String(s).replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/\r\n/g, '\n').replace(/\r/g, '');
-  }
-  function drawTerm() {
-    if (!T.cur) return;
-    var text = T.buf[T.cur] || '';
-    if (T.xt) { T.xt.reset(); if (text) T.xt.write(text); }
-    else if (T.fallback) { T.fallback.textContent = plain(text) || '(aucune sortie depuis la connexion)'; T.fallback.parentNode.scrollTop = T.fallback.parentNode.scrollHeight; }
-  }
-  function sizeFor(id) { var s = T.size[id] || {}; return { cols: Math.min(s.cols || 100, 160), rows: Math.min(s.rows || 30, 60) }; }
-  function useTerm(id) {
-    T.cur = id;
-    if (T.xt) { var s = sizeFor(id); T.xt.resize(s.cols, s.rows); }
-    drawChips(); drawTerm();
-  }
-  function drawChips() {
-    if (!T.chips) return;
-    T.chips.replaceChildren();
-    T.list.forEach(function (id) {
-      var b = h('button', 'chip' + (id === T.cur ? ' on' : ''), id);
-      b.addEventListener('click', function () { T.picked = true; useTerm(id); });
-      T.chips.appendChild(b);
-    });
-  }
-  // Le terminal principal (main) est choisi par defaut, sauf si l'utilisateur en a touche un autre.
-  function addTerm(id) { if (T.list.indexOf(id) < 0) { T.list.push(id); drawChips(); } if (!T.cur || (id === 'main' && !T.picked)) T.cur = id; }
-
-  function onTermMessage(raw) {
-    var m; try { m = JSON.parse(raw); } catch (e) { return; }
-    if (m.type === 'term-list' && Array.isArray(m.terminals)) {
-      m.terminals.forEach(function (t) { addTerm(String(t.id)); });
-      if (T.cur) useTerm(T.cur);
-    } else if (m.type === 'output' && m.termId) {
-      var id = String(m.termId); addTerm(id);
-      T.buf[id] = ((T.buf[id] || '') + String(m.data)).slice(-MAX_BUF);
-      if (id === T.cur) { if (T.xt) T.xt.write(String(m.data)); else drawTerm(); }
-    } else if (m.type === 'term-started' && m.termId) {
-      addTerm(String(m.termId));
-    } else if (m.type === 'term-exited' && m.termId) {
-      T.list = T.list.filter(function (x) { return x !== String(m.termId); });
-      if (T.cur === String(m.termId)) T.cur = T.list[0] || null;
-      drawChips(); drawTerm();
-    }
-  }
-  function connectTerm() {
-    var ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/');
-    T.ws = ws;
-    ws.onopen = function () { T.retry = 0; if (T.note) T.note.textContent = 'Connecte. Affichage en direct, la saisie directe est desactivee.'; };
-    ws.onmessage = function (e) { onTermMessage(e.data); };
-    ws.onclose = function () {
-      if (T.ws !== ws) return;
-      if (T.note) T.note.textContent = 'Deconnecte, nouvelle tentative...';
-      T.retry = Math.min(T.retry + 1, 6);
-      T.timer = setTimeout(connectTerm, 1000 * T.retry);
-    };
-  }
-  function stopTerm() {
-    clearTimeout(T.timer);
-    var ws = T.ws; T.ws = null;
-    if (ws) { try { ws.close(); } catch (e) {} }
-    if (T.xt) { try { T.xt.dispose(); } catch (e) {} }
-    T.xt = null; T.host = T.chips = T.note = T.fallback = null;
-  }
-
-  var CMD_MSG = {
-    sent: 'Envoye au terminal.',
-    denied: 'Commande sensible refusee sur le PC.',
-    timeout: 'Commande sensible : accord non donne sur le PC en 90 s, rien n a ete envoye.',
-    failed: 'Echec de l envoi au terminal.',
-    CONTROL_CHARS: 'Une seule ligne de texte, sans caractere special.',
-    EMPTY: 'Saisissez une commande.',
-    TOO_LONG: 'Commande trop longue (2000 caracteres max).',
-    UNKNOWN_TERMINAL: 'Ce terminal n existe plus.',
-    ALREADY_PENDING: 'Une commande attend deja votre accord sur le PC.',
-    TOO_MANY_PENDING: 'Trop de demandes en attente sur le PC.'
-  };
-
-  function showTerminal() {
-    var box = h('div');
-    T.chips = h('div', 'chips');
-    T.note = muted('Connexion...');
-    var host = h('div', 'termbox');
-    T.host = host;
-    if (typeof window.Terminal === 'function') {
-      T.xt = new window.Terminal({ disableStdin: true, cursorBlink: false, fontSize: 10, scrollback: 3000, cols: 100, rows: 30, theme: { background: '#0d0d0d' } });
-      T.xt.open(host);
-    } else {
-      T.fallback = pre('');
-      host.appendChild(T.fallback);
-    }
-    // Envoi d'une commande : directe par defaut ; seules les commandes destructrices attendent l'accord du PC.
-    var form = h('form', 'cmd');
-    var input = h('input'); input.type = 'text'; input.maxLength = 2000; input.placeholder = 'Commande a envoyer au terminal...';
-    input.setAttribute('autocomplete', 'off'); input.setAttribute('autocapitalize', 'none'); input.setAttribute('spellcheck', 'false'); input.setAttribute('enterkeyhint', 'send');
-    var send = h('button', 'btn', 'Envoyer au terminal'); send.type = 'submit';
-    var res = muted('');
-    form.appendChild(input); form.appendChild(send); form.appendChild(res);
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
-      if (!T.cur) { res.textContent = 'Aucun terminal selectionne.'; return; }
-      var text = input.value;
-      send.disabled = true; res.textContent = 'Envoi...';
-      api('POST', '/api/remote/terminal/command', { termId: T.cur, text: text }).then(function (r) {
-        var j = r.json || {};
-        res.textContent = CMD_MSG[j.status === 'refused' ? j.code : j.status] || ('Reponse inattendue (' + r.status + ').');
-        if (j.status === 'sent') input.value = '';
-      }).catch(function (err) { if (err && err.message !== 'session') res.textContent = 'Connexion impossible.'; })
-        .then(function () { send.disabled = false; });
-    });
-    box.appendChild(T.chips); box.appendChild(T.note); box.appendChild(host); box.appendChild(form);
-    content.replaceChildren(card('Terminaux du PC', box));
-    quiet(getJson('/api/orchestrator/agents')).then(function (a) {
-      arr(a).forEach(function (t) { T.size[t.termId] = { cols: t.cols, rows: t.rows }; addTerm(String(t.termId)); });
-      if (T.cur) useTerm(T.cur);
-    });
-    drawChips();
-    connectTerm();
-  }
+  // Page dediee (mobile-terminal.js) : agents, sessions reelles, conversation et console. Elle rend une fonction de nettoyage appelee en la quittant.
+  function showTerminal() { modulePage('terminal', 'Terminal'); }
 
   // ---------- Mind ----------
-  function showMind() {
-    var box = h('div');
-    content.replaceChildren(box);
-    var form = h('form', 'cmd');
-    var q = h('input'); q.type = 'search'; q.placeholder = 'Chercher dans la memoire...'; q.setAttribute('enterkeyhint', 'search');
-    var go = h('button', 'btn', 'Chercher'); go.type = 'submit';
-    var results = h('div');
-    form.appendChild(q); form.appendChild(go);
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
-      if (!q.value.trim()) return;
-      results.replaceChildren(muted('Recherche...'));
-      api('POST', '/api/mind/recall', { question: q.value.trim(), limit: 8 }).then(function (r) {
-        var hits = arr(r.json, ['hits']);
-        results.replaceChildren(list(hits.map(function (x) {
-          var d = h('div', 'hit');
-          d.appendChild(h('div', 'hit-t', (x.kindOfMemory ? '[' + x.kindOfMemory + '] ' : '') + clip(x.label || x.id, 120)));
-          if (x.snippet && x.snippet !== x.label) d.appendChild(h('div', 'muted', clip(x.snippet, 280)));
-          return d;
-        }), 'Aucun resultat.'));
-      }).catch(function (err) { if (err && err.message !== 'session') results.replaceChildren(muted('Recherche impossible.')); });
-    });
-    box.appendChild(card('Rechercher dans Mind', (function () { var d = h('div'); d.appendChild(form); d.appendChild(results); return d; })()));
-    var statsBox = loading(), learnBox = loading(), wakeBox = loading();
-    box.appendChild(card('Etat de la memoire', statsBox));
-    box.appendChild(card('Apprentissages', learnBox));
-    box.appendChild(card('Souvenirs recents', wakeBox));
-    quiet(getJson('/api/mind/stats')).then(function (s) {
-      var st = (s && s.stats) || {};
-      statsBox.replaceChildren(list([row('Noeuds', st.nodes), row('Liens', st.edges), row('Communautes', st.communities), row('Derniere mise a jour', st.lastBuildAt ? hhmm(st.lastBuildAt) : '')], 'Indisponible.'));
-    });
-    quiet(getJson('/api/learnings')).then(function (l) {
-      learnBox.replaceChildren(list(arr(l).slice(-12).reverse().map(function (x) {
-        var d = h('div', 'hit'); d.appendChild(h('div', 'hit-t', '[' + (x.category || '?') + '] ' + clip(x.summary, 160))); return d;
-      }), 'Aucun apprentissage.'));
-    });
-    quiet(getJson('/api/mind/wakeup')).then(function (w) {
-      wakeBox.replaceChildren(w && w.text ? pre(clip(w.text, 2500)) : muted('Indisponible.'));
-    });
-  }
+  // Memoire partagee : chiffres, recherche, apprentissages et souvenirs viennent du PC. Une source muette est signalee « indisponible ».
+  // La page Mind est dans mobile-mind.js (modele : mobile-mind-model.js) : graphe agrege, evolution, progression de Qwen, lecons.
+  function showMind() { modulePage('mind', 'Mind'); }
 
-  // ---------- Mes decisions (questions des autopilotes) ----------
-  // Une reponse porte le pilote, la tache mise de cote ET la decision : le serveur la donne a cette tache seulement, une seule fois.
-  function loadDecisions(box) {
-    quiet(getJson('/api/mind/autopilot/decisions')).then(function (r) {
-      var items = arr(r, ['items']);
-      box.replaceChildren(list(items.map(function (it) { return decisionItem(it, box); }), 'Aucune tache n attend ta decision.'));
-    });
-  }
-  function decisionItem(it, box) {
-    var d = h('div', 'hit');
-    d.appendChild(h('div', 'hit-t', (it.pilotLabel || it.pilot) + ' - ' + (it.categoryLabel || it.category)));
-    d.appendChild(h('div', 'muted', 'Tache : ' + (it.task || '-') + ' (etape ' + (it.stage || '-') + ')'));
-    d.appendChild(h('p', null, it.question));
-    if (it.consequences) d.appendChild(h('div', 'muted', 'Consequences : ' + it.consequences));
-    if (it.problems && it.problems.length) d.appendChild(h('div', 'muted', 'Probleme : ' + it.problems.join('; ')));
-    var open = it.status === 'waiting' || it.status === 'conflict';
-    if (!open) { d.appendChild(h('div', 'muted', 'Repondu : reprise au prochain passage du pilote.')); return d; }
-    var text = null;
-    if (it.allowText) { text = h('textarea'); text.maxLength = 1000; text.placeholder = 'Reponse personnalisee (facultative)'; d.appendChild(text); }
-    var msg = h('div', 'muted');
-    var bar = h('div', 'row');
-    (it.options || []).forEach(function (o) {
-      var b = h('button', 'btn', o.label);
-      b.onclick = function () { send(o.id); };
-      bar.appendChild(b);
-    });
-    if (it.allowText) { var bt = h('button', 'btn', 'Envoyer le texte (sans autoriser)'); bt.onclick = function () { send(null); }; bar.appendChild(bt); }
-    d.appendChild(bar); d.appendChild(msg);
-    function send(choice) {
-      var t = text ? text.value.trim() : '';
-      if (!choice && !t) { msg.textContent = 'Ecris une reponse ou choisis un bouton.'; return; }
-      Array.prototype.forEach.call(bar.querySelectorAll('button'), function (b) { b.disabled = true; });
-      msg.textContent = 'Envoi...';
-      api('POST', '/api/mind/autopilot/decisions/answer', { pilot: it.pilot, suspendedId: it.suspendedId, decisionId: it.decisionId, choice: choice, text: t || undefined }).then(function (r) {
-        var j = r.json || {};
-        msg.textContent = r.status === 200 && j.ok ? 'Reponse enregistree.' : 'Non envoyee : ' + (j.code === 'ALREADY_ANSWERED' ? 'deja repondue' : j.error || ('HTTP ' + r.status));
-        setTimeout(function () { loadDecisions(box); }, 800);
-      }).catch(function () { msg.textContent = 'Connexion perdue : rien n a ete envoye si ce message reste. Reessaie.'; Array.prototype.forEach.call(bar.querySelectorAll('button'), function (b) { b.disabled = false; }); });
-    }
-    return d;
-  }
-
-  // ---------- Autopilotes ----------
-  function showAutopilots() {
-    var box = h('div');
-    content.replaceChildren(box);
-    var a = loading(), j = loading(), dec = loading();
-    box.appendChild(card('Mes decisions', dec));
-    box.appendChild(card('Autopilotes', a));
-    box.appendChild(card('Boucles planifiees', j));
-    box.appendChild(card('Controles', muted('Demarrer, arreter ou modifier un autopilote, et sa politique de decision, se fait depuis le PC. Le telephone consulte et repond aux decisions.')));
-    loadDecisions(dec);
-    quiet(getJson('/api/mind/autopilots')).then(function (r) {
-      a.replaceChildren(list(arr(r, ['pilots']).map(function (p) {
-        var d = h('div', 'hit'), t = p.today || {}, l = p.limits || {};
-        d.appendChild(h('div', 'hit-t', (p.label || p.pilot) + ' - ' + (p.status || '?')));
-        d.appendChild(h('div', 'muted', (p.profileLabel || '') + (p.repoName ? ' - ' + p.repoName : '')));
-        d.appendChild(h('div', 'muted', 'Aujourd hui : ' + (t.completed || 0) + '/' + (l.dailyCompletions || '?') + ' fait(s), ' + (t.discoveries || 0) + '/' + (l.dailyDiscoveries || '?') + ' decouverte(s)'));
-        return d;
-      }), 'Aucun autopilote.'));
-    });
-    quiet(getJson('/api/jobs')).then(function (r) {
-      j.replaceChildren(list(arr(r).map(function (x) {
-        var d = h('div', 'hit'), lr = x.lastRun || {};
-        d.appendChild(h('div', 'hit-t', clip(x.name || x.id, 80)));
-        d.appendChild(h('div', 'muted', (x.enabled === false ? 'desactivee' : x.schedule || '') + (lr.status || lr.state ? ' - dernier : ' + (lr.status || lr.state) : '') + (lr.at || lr.finishedAt || lr.startedAt ? ' ' + hhmm(lr.at || lr.finishedAt || lr.startedAt) : '')));
-        return d;
-      }), 'Aucune boucle planifiee.'));
-    });
-  }
+  // La page Autopilotes est dans mobile-autopilot.js (modele : mobile-autopilot-model.js) : supervision, mission, decisions, historique, statistiques.
+  function showAutopilots() { modulePage('autopilotes', 'Autopilotes'); }
 
   // ---------- Projets ----------
+  // Lecture seule : l'etat git et les pull requests viennent du PC. Une source muette est signalee, jamais remplacee par du vide.
+  var FILE_ST = { M: 'Modifié', A: 'Ajouté', D: 'Supprimé', '??': 'Nouveau', R: 'Renommé', U: 'Conflit' };
+  function fileStatus(x) { var k = String(x == null ? '' : x).trim(); return FILE_ST[k] || k; }
   function showProjects() {
     var box = h('div');
     content.replaceChildren(box);
-    var chips = h('div', 'chips'), detail = h('div');
-    chips.appendChild(muted('Chargement...'));
+    var chips = h('div', 'chips scroll'), detail = h('div');
+    chips.appendChild(muted('Chargement…'));
     box.appendChild(card('Projets', chips));
     box.appendChild(detail);
     function open(name) {
       Array.prototype.forEach.call(chips.children, function (b) { b.className = 'chip' + (b.textContent === name ? ' on' : ''); });
-      detail.replaceChildren(muted('Chargement...'));
+      detail.replaceChildren(muted('Chargement…'));
       var q = '?repo=' + encodeURIComponent(name);
       Promise.all([quiet(getJson('/api/git/status' + q)), quiet(getJson('/api/git/branches' + q)), quiet(getJson('/api/git/log' + q + '&count=8')), quiet(getJson('/api/github/pulls' + q + '&state=open'))]).then(function (r) {
         detail.replaceChildren();
-        var s = r[0] || {};
-        var files = arr(s.files);
-        detail.appendChild(card('Branche et modifications', list([
-          row('Branche', s.branch || '(inconnue)'),
-          row('Modifications', s.clean ? 'aucune' : files.length + ' fichier(s)')
-        ].concat(files.slice(0, 12).map(function (f) { return row(clip(f.path || f.file || f.name || (typeof f === 'string' ? f : JSON.stringify(f)), 44), f.status || f.x || ''); })))));
-        var br = arr(r[1], ['branches']);
-        detail.appendChild(card('Branches (' + br.length + ')', list(br.slice(0, 15).map(function (b) { return row(clip(typeof b === 'string' ? b : (b.name || ''), 48), b.current ? 'actuelle' : ''); }), 'Aucune branche lisible.')));
-        var cm = arr(r[2], ['commits']);
-        detail.appendChild(card('Derniers commits', list(cm.map(function (c) { return row(clip(c.message || c.subject || c.title || '', 50), String(c.hash || c.sha || '').slice(0, 7)); }), 'Aucun commit.')));
-        var fbtn = h('button', 'btn', 'Parcourir les fichiers (lecture seule)');
+        var s = r[0];
+        // Synthese du depot
+        var hero = h('section', 'card hero'), head = h('div', 'card-head');
+        head.appendChild(h('h2', null, name));
+        if (s && s.branch) head.appendChild(UI.pill('info', s.branch));
+        hero.appendChild(head);
+        if (!s) hero.appendChild(UI.unavailable('État du dépôt indisponible.'));
+        else {
+          var files = arr(s.files);
+          hero.appendChild(s.clean ? UI.pill('ok', 'Aucune modification') : UI.pill('wait', files.length + (files.length > 1 ? ' fichiers modifiés' : ' fichier modifié')));
+          if (files.length) {
+            hero.appendChild(list(files.slice(0, 12).map(function (f) { return row(clip(f.path || f.file || f.name || (typeof f === 'string' ? f : JSON.stringify(f)), 44), fileStatus(f.status || f.x)); })));
+            if (files.length > 12) hero.appendChild(h('div', 'small', '+ ' + (files.length - 12) + ' autres fichiers'));
+          }
+        }
+        detail.appendChild(hero);
+        // Derniers commits
+        if (!r[2]) detail.appendChild(card('Derniers commits', UI.unavailable('Historique indisponible.')));
+        else detail.appendChild(card('Derniers commits', UI.timeline(arr(r[2], ['commits']).map(function (c) {
+          var at = c.date || c.authorDate || c.committedAt;
+          return { time: at ? when(at) : null, title: clip(c.message || c.subject || c.title || '', 80), text: String(c.hash || c.sha || '').slice(0, 7) + (c.author ? ' · ' + (c.author.name || c.author) : ''), kind: 'info' };
+        }), 'Aucun commit.')));
+        // Branches
+        if (!r[1]) detail.appendChild(card('Branches', UI.unavailable('Branches indisponibles.')));
+        else {
+          var br = arr(r[1], ['branches']);
+          detail.appendChild(card('Branches (' + br.length + ')', list(br.slice(0, 15).map(function (b) {
+            var d = h('div', 'row'); d.appendChild(h('span', 'l', clip(typeof b === 'string' ? b : (b.name || ''), 48)));
+            if (b.current) d.appendChild(UI.pill('info', 'Actuelle'));
+            return d;
+          }), 'Aucune branche lisible.')));
+        }
+        // Fichiers (lecture seule)
+        var fbtn = h('button', 'btn', 'Parcourir les fichiers (lecture seule)'); fbtn.type = 'button';
         var fbox = h('div');
         fbtn.addEventListener('click', function () {
           var f = window.SymMobilePages && window.SymMobilePages.files;
-          if (typeof f !== 'function') { fbox.replaceChildren(muted('Indisponible.')); return; }
-          try { f(M, name, fbox); } catch (e) { fbox.replaceChildren(muted('Erreur du navigateur de fichiers.')); }
+          if (typeof f !== 'function') { fbox.replaceChildren(UI.unavailable('Navigateur de fichiers indisponible.')); return; }
+          try { f(M, name, fbox); } catch (e) { fbox.replaceChildren(UI.alertBox('err', 'Erreur du navigateur de fichiers.')); }
         });
         detail.appendChild(card('Fichiers', (function () { var d = h('div'); d.appendChild(fbtn); d.appendChild(fbox); return d; })()));
+        // Pull requests
         var prs = arr(r[3], ['pulls', 'pullRequests', 'items']);
-        detail.appendChild(card('Pull requests ouvertes (' + prs.length + ')', list(prs.slice(0, 10).map(function (p) { return row('#' + p.number + ' ' + clip(p.title, 40), p.author || (p.user && p.user.login) || ''); }), (r[3] && r[3].error) ? 'Indisponible : ' + r[3].error : 'Aucune pull request ouverte.')));
+        detail.appendChild(card('Pull requests ouvertes (' + prs.length + ')', list(prs.slice(0, 10).map(function (p) { return row('#' + p.number + ' ' + clip(p.title, 40), p.author || (p.user && p.user.login) || ''); }),
+          (r[3] && r[3].error) ? 'Indisponible : ' + r[3].error : !r[3] ? 'Pull requests indisponibles.' : 'Aucune pull request ouverte.')));
       });
     }
     quiet(getJson('/api/repos')).then(function (repos) {
       var names = repos && typeof repos === 'object' ? Object.keys(repos) : [];
       chips.replaceChildren();
+      if (!repos) { chips.appendChild(UI.unavailable('Projets indisponibles.')); return; }
       if (!names.length) chips.appendChild(muted('Aucun projet.'));
-      names.forEach(function (n) { var b = h('button', 'chip', n); b.addEventListener('click', function () { open(n); }); chips.appendChild(b); });
+      names.forEach(function (n) { var b = h('button', 'chip', n); b.type = 'button'; b.addEventListener('click', function () { open(n); }); chips.appendChild(b); });
       if (names.length) open(names[0]);
     });
   }
 
   // Helpers given to the page modules (settings, files). Read-only API access, no token.
-  var M = { h: h, card: card, muted: muted, pre: pre, row: row, list: list, clip: clip, hhmm: hhmm, arr: arr, api: api, getJson: getJson, quiet: quiet, content: content, status: status };
+  var M = { h: h, card: card, muted: muted, pre: pre, row: row, list: list, clip: clip, hhmm: hhmm, when: when, arr: arr, api: api, getJson: getJson, quiet: quiet, content: content, status: status };
   function modulePage(name, title) {
     var f = window.SymMobilePages && window.SymMobilePages[name];
     if (typeof f !== 'function') { content.replaceChildren(card(title, muted('Indisponible.'))); return; }
-    try { f(M); } catch (e) { content.replaceChildren(card(title, muted('Cette page a rencontre une erreur.'))); }
+    try { var r = f(M); if (typeof r === 'function') leave = r; } catch (e) { content.replaceChildren(card(title, muted('Cette page a rencontré une erreur.'))); }
   }
 
   // ---------- navigation ----------
   var pages = {
-    settings: function () { modulePage('settings', 'Reglages'); }, home: showHome, terminal: showTerminal, mind: showMind, autopilotes: showAutopilots, projets: showProjects };
-  function go(name) {
+    settings: function () { modulePage('settings', 'Réglages'); }, home: showHome, terminal: showTerminal, mind: showMind, autopilotes: showAutopilots, projets: showProjects };
+  // `hint` : onglet a ouvrir dans la page (ex. « decisions ») ; lu une seule fois par la page.
+  function go(name, hint) {
+    window.SymMobileHint = hint || null;
+    if (!UI || !SH) { current = name; content.replaceChildren(card('Interface incomplète', muted('Les composants de l’interface n’ont pas pu être chargés. Rechargez la page.'))); return; }
     clearInterval(homeTimer); homeTimer = null;
-    if (name !== 'terminal') stopTerm();
+    if (leave) { try { leave(); } catch (e) { /* page deja nettoyee */ } leave = null; }
     current = name;
     buttons.forEach(function (b) {
       if (b.getAttribute('data-page') === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
@@ -417,5 +424,10 @@
   buttons.forEach(function (b) { b.addEventListener('click', function () { go(b.getAttribute('data-page')); }); });
   var gear = document.getElementById('gear');
   if (gear) gear.addEventListener('click', function () { go('settings'); });
+  var bell = document.getElementById('bell');
+  if (bell) bell.addEventListener('click', function () {
+    if (current !== 'home') go('home');
+    var tries = 0, t = setInterval(function () { var el = document.getElementById('alerts-anchor'); tries++; if (el) { clearInterval(t); if (el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } else if (tries > 20) clearInterval(t); }, 150);
+  });
   go('home');
 })();

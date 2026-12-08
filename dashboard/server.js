@@ -102,6 +102,14 @@ const ROUTES = {
   '/remote':                  { file: path.join(publicDir, 'remote.html'),                                         type: 'text/html' },
   '/mobile':                  { file: path.join(publicDir, 'mobile.html'),                                         type: 'text/html' },
   '/mobile.css':              { file: path.join(publicDir, 'mobile.css'),                                          type: 'text/css' },
+  '/mobile-ui.js':            { file: path.join(publicDir, 'mobile-ui.js'),                                        type: 'application/javascript' },
+  '/mobile-home-model.js':    { file: path.join(publicDir, 'mobile-home-model.js'),                                type: 'application/javascript' },
+  '/mobile-terminal-model.js': { file: path.join(publicDir, 'mobile-terminal-model.js'),                           type: 'application/javascript' },
+  '/mobile-terminal.js':      { file: path.join(publicDir, 'mobile-terminal.js'),                                  type: 'application/javascript' },
+  '/mobile-mind-model.js':    { file: path.join(publicDir, 'mobile-mind-model.js'),                                type: 'application/javascript' },
+  '/mobile-mind.js':          { file: path.join(publicDir, 'mobile-mind.js'),                                      type: 'application/javascript' },
+  '/mobile-autopilot-model.js': { file: path.join(publicDir, 'mobile-autopilot-model.js'),                           type: 'application/javascript' },
+  '/mobile-autopilot.js':     { file: path.join(publicDir, 'mobile-autopilot.js'),                                     type: 'application/javascript' },
   '/mobile.js':               { file: path.join(publicDir, 'mobile.js'),                                           type: 'application/javascript' },
   '/mobile-settings.js':      { file: path.join(publicDir, 'mobile-settings.js'),                                  type: 'application/javascript' },
   '/mobile-files.js':         { file: path.join(publicDir, 'mobile-files.js'),                                     type: 'application/javascript' },
@@ -697,6 +705,22 @@ const server = http.createServer(async (req, res) => {
       const rel = url.searchParams.get('path') || '';
       const r = url.pathname === '/api/remote/files' ? rfiles.listDir(rp, rel) : rfiles.readFile(rp, rel);
       return json(res, r, r.ok ? 200 : (r.code === 'NOT_FOUND' ? 404 : 403));
+    }
+    // Phone: READ-ONLY views of the terminals (lib/remote-terminals.js): which terminal runs which AI, the recent output the server already keeps
+    // (so a phone that connects late is not blank), and the instructions previously sent from a phone. Writing stays in /api/remote/terminal/command.
+    if (url.pathname === '/api/remote/terminals' && req.method === 'GET') {
+      const rt = require('./lib/remote-terminals');
+      let repos = {}; try { repos = (getConfig() || {}).Repos || {}; } catch (_) {}
+      return json(res, { ok: true, now: Date.now(), terminals: rt.listSessions({ terminals, termAiMeta, repos }) });
+    }
+    if (url.pathname === '/api/remote/terminal/buffer' && req.method === 'GET') {
+      const rt = require('./lib/remote-terminals');
+      const r = rt.bufferTail(terminals.get(url.searchParams.get('termId') || 'main'), url.searchParams.get('max'));
+      return json(res, r, r.ok ? 200 : 404);
+    }
+    if (url.pathname === '/api/remote/terminal/history' && req.method === 'GET') {
+      const rt = require('./lib/remote-terminals');
+      return json(res, rt.commandHistory(path.join(repoRoot, '.symphonee', 'remote-commands.log'), { termId: url.searchParams.get('termId'), limit: url.searchParams.get('limit') }));
     }
     // Phone -> terminal: ONE command line, only after the owner approves it ON THE PC (never BYPASS).
     if (url.pathname === '/api/remote/terminal/command' && req.method === 'POST') {

@@ -26,16 +26,18 @@ const LOCAL_ONLY = new Set(['/api/remote/pairing/start', '/api/remote/sessions',
 // config and secrets stay on the PC, and the phone must never approve its own command (/api/permissions/resolve) or
 // run destructive routes (git push, merge, plugin install...) that BYPASS mode would otherwise let through.
 const REMOTE_GET_ALLOW = new Set([
-  '/mobile', '/mobile.css', '/mobile.js', '/mobile-settings.js', '/mobile-files.js', '/mobile.webmanifest', '/icon.png',
+  '/mobile', '/mobile.css', '/mobile.js', '/mobile-ui.js', '/mobile-home-model.js', '/mobile-terminal-model.js', '/mobile-terminal.js', '/mobile-mind-model.js', '/mobile-mind.js', '/mobile-autopilot-model.js', '/mobile-autopilot.js', '/mobile-settings.js', '/mobile-files.js', '/mobile.webmanifest', '/icon.png',
   '/xterm.js', '/xterm.css', '/xterm-addon-fit.js', '/xterm-addon-unicode11.js',
   '/ws', // WebSocket upgrade (terminal output); its own checks are in server.js
   '/api/busy', '/api/startup/status', '/api/ui/context', '/api/remote/session',
   '/api/orchestrator/agents', '/api/orchestrator/tasks', '/api/orchestrator/task',
-  '/api/mind/stats', '/api/mind/wakeup', '/api/mind/autopilots', '/api/mind/autopilot', '/api/mind/autopilot/decisions', '/api/mind/day-plan',
+  '/api/mind/stats', '/api/mind/wakeup', '/api/mind/autopilots', '/api/mind/autopilot', '/api/mind/autopilot/decisions', '/api/mind/day-plan', '/api/mind/home-facts',
   '/api/learnings', '/api/jobs', '/api/ledger', '/api/repos',
   '/api/git/status', '/api/git/branches', '/api/git/log',
   '/api/permissions/pending', '/api/github/pulls',
   '/api/remote/files', '/api/remote/file', // read-only, sandboxed file browsing (lib/remote-files.js)
+  '/api/remote/terminals', '/api/remote/terminal/buffer', '/api/remote/terminal/history', // read-only views of the terminals (lib/remote-terminals.js)
+  '/api/mind/autopilot-view', '/api/mind/missions', '/api/mind/autopilot-stats', '/api/mind/autopilot-inbox', '/api/mind/overview', '/api/mind/subgraph', '/api/mind/evolution', '/api/mind/qwen-progress', '/api/mind/lessons', // read-only Mind page (mind/mind-routes-mobile.js)
 ]);
 // Writes a phone may do: log out, ask for ONE terminal command (approved on the PC), search Mind (read-only POST), and answer an autopilot's
 // question to the owner (decision of 2026-11-24: the owner answers from the phone; bound to the exact waiting task, once, recorded as 'phone').

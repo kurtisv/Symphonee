@@ -45,11 +45,11 @@ test('Reglages : construit trois cartes, le bouton existe et deconnecte vers /re
   win.SymMobilePages.settings(M);
   await tick();
   const titles = M.content.all('h2').map(e => e.textContent);
-  assert.deepEqual(titles, ['Session', 'Application', 'Securite']);
-  const btn = M.content.all('button').find(b => b.textContent === 'Se deconnecter');
+  assert.deepEqual(titles, ['Session', 'Application', 'Sécurité']);
+  const btn = M.content.all('button').find(b => b.textContent === 'Se déconnecter');
   assert.ok(btn, 'bouton de deconnexion present');
   assert.ok(!/\[object/.test(M.content.textContent), 'aucun noeud concatene en texte');
-  assert.match(M.content.textContent, /active/, 'etat de session affiche');
+  assert.match(M.content.textContent, /active/i, 'etat de session affiche');
   btn.click(); await tick(); await tick();
   assert.deepEqual(calls.find(c => c[0] === 'POST').slice(0, 2), ['POST', '/api/remote/logout']);
   assert.equal(win.location.replaced, '/remote');
@@ -94,7 +94,7 @@ test('Fichiers : acces refuse par le serveur -> message, jamais de contenu', asy
   const box = M.h('div');
   win.SymMobilePages.files(M, 'p', box);
   await tick();
-  assert.match(box.textContent, /Acces refuse ou introuvable \(FORBIDDEN\)/);
+  assert.match(box.textContent, /Accès refusé ou introuvable \(FORBIDDEN\)/);
   assert.equal(box.all('pre').length, 0);
 });
 
@@ -104,7 +104,7 @@ test('Fichiers : reponse invalide ou reseau en erreur -> pas de plantage', async
   const box = M.h('div');
   win.SymMobilePages.files(M, 'p', box);
   await tick();
-  assert.match(box.textContent, /Acces refuse ou introuvable \(erreur\)/);
+  assert.match(box.textContent, /Accès refusé ou introuvable \(erreur\)/);
 });
 
 test('Fichiers : un contenu HTML dangereux est affiche comme texte (jamais interprete)', async () => {

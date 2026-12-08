@@ -179,17 +179,23 @@ function createTerminalHub({ httpServer, repoRoot, getConfig, verifyUpgrade, can
       },
     });
 
-    terminals.set(termId, { pty: ptyProcess, cols, rows, cwd, label: label || null, outputBuffer: '' });
+    // outputTotal counts every character ever appended (it keeps growing when the bounded buffer is trimmed): a client that fetches the
+    // buffer gets the matching `endTotal` and can drop live chunks it already has (their `end` <= endTotal) instead of duplicating them.
+    terminals.set(termId, { pty: ptyProcess, cols, rows, cwd, label: label || null, outputBuffer: '', outputTotal: 0, startedAt: Date.now(), lastOutputAt: null });
 
     ptyProcess.onData(data => {
       // Retain a bounded scrollback so the AI / DevTools Server panel can read
       // a dev server's recent output server-side without a live socket.
       const t = terminals.get(termId);
+      let end;
       if (t) {
         t.outputBuffer = (t.outputBuffer || '') + data;
         if (t.outputBuffer.length > 200000) t.outputBuffer = t.outputBuffer.slice(-120000);
+        t.outputTotal = (t.outputTotal || 0) + data.length;
+        t.lastOutputAt = Date.now();
+        end = t.outputTotal;
       }
-      broadcast({ type: 'output', termId, data });
+      broadcast({ type: 'output', termId, data, end });
     });
     ptyProcess.onExit(() => {
       terminals.delete(termId);
