@@ -468,7 +468,7 @@ function localTriage(cwd, { exclude = [] } = {}) {
 
 class MindAutopilot {
   constructor({ repoRoot, orchestrator, getUiContext, getRepoPath, getRepos, broadcast, autoTimer = true,
-    id = 'default', def = {}, peers = null, qwenFixture = null }) {
+    id = 'default', def = {}, peers = null, qwenFixture = null, dayPlanner = null }) {
     // Experimental: Qwen3 4B as developer on a FICTIONAL fixture, Codex as the
     // tool-free reviewer. Only an in-process capability enables it; neither the
     // routes nor the pilot definition file can, and real projects stay locked.
@@ -495,6 +495,7 @@ class MindAutopilot {
     if (!PILOT_ID.test(id)) throw new Error('Invalid pilot id');
     this.id = id;
     this.peers = peers || (() => []);
+    this.dayPlanner = dayPlanner; // planificateur de journee partage (day-planner.js) ; sans lui ou desactive : fenetre fixe def.schedule, comme avant
     this.applyDefinition(def);
     this.file = path.join(repoRoot, '.symphonee', id === 'default' ? 'mind-autopilot.json' : 'mind-autopilot-' + id + '.json');
     try { this.state = { ...makeState(), ...JSON.parse(fs.readFileSync(this.file, 'utf8')) }; }
@@ -545,7 +546,49 @@ class MindAutopilot {
     this.limits = mergeLimits(this.profile.limits, this.def.limits);
     this.stepMs = (this.def.stepMinutes || STEP_MS / 60_000) * 60_000;
   }
-  inWindow(now = Date.now()) { return inSchedule(this.def.schedule, now); }
+  // Planificateur de journee (decision du 2026-11-29) : quand il est actif, il remplace la fenetre fixe du pilote.
+  planner() { return this.dayPlanner && this.dayPlanner.enabled() ? this.dayPlanner : null; }
+  windowed() { return !!(this.def.schedule || this.planner()); }
+  // Ce que le planificateur doit savoir de chaque pilote qui partage l'unique creneau de travail.
+  planFacts(now = Date.now()) {
+    const s = this.state || {}, a = s.active, cfg = this.dayPlanner ? this.dayPlanner.config() : { noWorkBackoffMin: 180, blockedAfterMin: 20 };
+    const last = (s.history || [])[(s.history || []).length - 1];
+    const running = !!(s.enabled && a && !a.waitingStage);
+    // Un pilote qui n'a rien trouve cede le creneau un moment ; un pilote qui annonce ne rien faire avant longtemps (limite, plage) aussi.
+    const noWork = !a && !(s.queue || []).length && !!last && last.outcome === 'no-task' && !!last.at && now - Date.parse(last.at) < cfg.noWorkBackoffMin * 60000;
+    const blocked = !running && !!s.nextAt && s.nextAt > now + cfg.blockedAfterMin * 60000;
+    return { id: this.id, label: this.def.label || this.id, enabled: !!s.enabled, running, hasWork: !!s.enabled && !noWork, blocked, nextAt: s.nextAt || null };
+  }
+  // A l'activation du planificateur : une attente qui n'a pour seule cause que le debut de l'ancienne fenetre fixe est levee (le pilote repart des
+  // que le plan le permet). Une attente d'une autre origine (limite annoncee par le fournisseur, decision) n'est pas touchee.
+  releaseLegacyWait(now = Date.now()) {
+    const sched = this.def.schedule;
+    if (!sched || !this.state.enabled || !(this.state.nextAt > now) || this.state.nextAt !== nextWindowStart(sched, now)) return false;
+    this.state.nextAt = now;
+    this.log('schedule', 'Day plan enabled: the wait for the fixed work window is lifted');
+    this.save();
+    return true;
+  }
+  // Quand le reglage du planificateur change (ex. fin du plafond par jour), une attente dont la SEULE cause est le plan (dernier evenement : « Day plan: no
+  // slot ») est levee : le plan decide de nouveau au prochain passage et, s'il bloque encore, il reporte l'attente lui-meme. Une attente d'une autre
+  // origine (limite du fournisseur, decision du proprietaire, environnement) n'est pas touchee.
+  releasePlanWait(now = Date.now()) {
+    const s = this.state;
+    if (!s.enabled || !(s.nextAt > now) || (s.active && s.active.parkReason && s.active.parkReason !== 'window')) return false;
+    // Le plus recent des deux decide : « Day plan: no slot » (le plan a reporte) ou une limite annoncee par le fournisseur (credit). Reprises, reponses du
+    // proprietaire et lignes de reglage n'indiquent pas ce qui retient le pilote : ignorees.
+    const cause = [...(s.events || [])].slice(-30).reverse().find((e) => e && (e.kind === 'credit' || (e.kind === 'schedule' && /^Day plan: no slot/.test(String(e.msg || '')))));
+    if (!cause || cause.kind === 'credit') return false;
+    s.nextAt = now;
+    this.log('schedule', 'Day plan setting changed: the wait caused by the plan is lifted, the plan decides again');
+    this.save();
+    return true;
+  }
+  planInfo(now = Date.now()) { return [this, ...this.peers().filter(p => p !== this)].map(p => p.planFacts(now)); }
+  inWindow(now = Date.now()) { const pl = this.planner(); return pl ? pl.mayRun(this.id, this.planInfo(now), now) : inSchedule(this.def.schedule, now); }
+  nextOpen(now = Date.now()) { const pl = this.planner(); return pl ? pl.nextOpen(this.id, this.planInfo(now), now) : nextWindowStart(this.def.schedule, now); }
+  openAt(t) { const pl = this.planner(); return pl ? pl.hoursOpen(t) : inSchedule(this.def.schedule, t); }
+  nextHoursOpenAt(t) { const pl = this.planner(); return pl ? pl.nextHoursOpen(t) : nextWindowStart(this.def.schedule, t); }
   // Only one task runs at a time across all pilots (CPU, provider rate limits).
   blockedByPeer() {
     return this.peers().find(p => {
@@ -592,8 +635,7 @@ class MindAutopilot {
       a.waitingStage = stage; a.stage = 'budget-wait'; a.taskId = null; a.budgetRef = null; a.parkReason = 'restart';
       if (a.verify) a.verify.running = false;
       this.state.error = null;
-      const sched = this.def.schedule;
-      this.state.nextAt = sched && !inSchedule(sched, now + 2 * 60_000) ? nextWindowStart(sched, now) : now + 2 * 60_000;
+      this.state.nextAt = this.windowed() && !this.openAt(now + 2 * 60_000) ? this.nextHoursOpenAt(now) : now + 2 * 60_000;
       this.log('resumed', 'Restart during ' + was + ': automatic resume ' + a.restartResumes + '/2 with ' + stage
         + ' at ' + new Date(this.state.nextAt).toLocaleString() + (a.worktree ? ' (same worktree ' + a.worktree.path + ')' : ''));
     } else if (this.state.enabled) {
@@ -636,8 +678,8 @@ class MindAutopilot {
   parkForWindow(stage, now = Date.now()) {
     const a = this.state.active;
     a.waitingStage = stage; a.stage = 'budget-wait'; a.taskId = null; a.budgetRef = null; a.parkReason = 'window';
-    this.state.nextAt = nextWindowStart(this.def.schedule, now);
-    this.log('schedule', 'Work window ' + this.def.schedule.start + '-' + this.def.schedule.end + ' is over: ' + stage
+    this.state.nextAt = this.nextOpen(now);
+    this.log('schedule', (this.planner() ? 'Day plan: no slot for this pilot now' : 'Work window ' + this.def.schedule.start + '-' + this.def.schedule.end + ' is over') + ': ' + stage
       + ' postponed to ' + new Date(this.state.nextAt).toLocaleString());
     this.save();
     return this.snapshot(now);
@@ -665,7 +707,7 @@ class MindAutopilot {
   }
   // Tasks started (discoveries) in the current work window.
   windowLaunches(now = Date.now()) {
-    const from = windowStartOf(this.def.schedule, now);
+    const from = windowStartOf(this.planner() ? null : this.def.schedule, now);
     this.state.windowLaunches = (this.state.windowLaunches || []).filter(t => t > now - 3 * 86400000);
     return this.state.windowLaunches.filter(t => t >= from).length;
   }
@@ -737,7 +779,7 @@ class MindAutopilot {
       if (!s.active.waitingStage) return 'running';
       if (['restart', 'window', 'owner'].includes(s.active.parkReason)) {
         const localVerify = s.active.waitingStage === 'verify';
-        const outsideWindow = this.def.schedule && !this.inWindow(now) && !s.active.manual;
+        const outsideWindow = this.windowed() && !this.inWindow(now) && !s.active.manual;
         const heldReview = ['plan-review', 'code-review'].includes(s.active.waitingStage) && s.active.reviewHold
           && (s.budgetCalls || []).some(c => c.ref === s.active.reviewHold && !c.settled && !c.taskId && budget.dayOf(c.at) === budget.dayOf(now));
         if (!outsideWindow && !localVerify && !heldReview && now >= s.nextAt && !budget.canDispatch(s, now, this.limits)) return 'quota';
@@ -774,7 +816,7 @@ class MindAutopilot {
         resumable: Boolean((a.plan && a.worktree && a.baseSha) || (a.stage === 'discover' && a.lastRaw)),
         parkReason: a.parkReason || null, creditHits: a.creditHits || 0,
         implementer: a.implementer || null, qwenMemory: a.qwenMemory ? { ...a.qwenMemory, text: undefined } : null, trace: (a.trace || []).slice(-30) } : null,
-      schedule: this.def.schedule, inWindow: this.inWindow(now), ambition: this.def.ambition, sources: this.def.sources,
+      schedule: this.def.schedule, dayPlan: !!this.planner(), inWindow: this.inWindow(now), ambition: this.def.ambition, sources: this.def.sources,
       history: s.history.slice(-20).reverse(), events: s.events.slice(-30).reverse(),
       queue: (s.queue || []).map(x => ({ key: x.key, title: x.plan.title, category: x.plan.category, discoveredAt: x.discoveredAt })),
       // Tasks waiting for the owner (kept with their whole state) and what happened to the previous ones.
@@ -1063,7 +1105,7 @@ class MindAutopilot {
         && capacity.validReading(reviewer, now) && now - reviewer.readAt <= 1800000 && reviewer.windows.every(w => w.resetsAt > now && w.usedPct <= 70);
       const ready = p.enabled && providerReady
         && u.calls < p.maxCalls && u.measuredTokens + u.reservedTokens + this.limits.reservedTokensPerCall <= p.tokenCeiling
-        && !this.blockedByPeer() && (!this.def.schedule || this.inWindow(now) || a.manual)
+        && !this.blockedByPeer() && (!this.windowed() || this.inWindow(now) || a.manual)
         && (stage !== 'discover' || this.state.discoveryTimes.filter(t => budget.dayOf(t) === budget.dayOf(now)).length < this.limits.dailyDiscoveries)
         && (stage === 'discover' || (a.handoff.fingerprint === worktreeFingerprint(a.worktree.path)
           && a.mainFingerprint === worktreeFingerprint(this.state.repoPath, { head: false })));
@@ -1072,7 +1114,7 @@ class MindAutopilot {
     // No stage starts outside the work window, not even the next stage of a
     // task begun inside it: it waits for the next window.
     // A task started by hand ("Lancer une tache maintenant") runs to its end.
-    if (this.def.schedule && !this.inWindow(now) && !(a && a.manual)) return this.parkForWindow(stage, now);
+    if (this.windowed() && !this.inWindow(now) && !(a && a.manual)) return this.parkForWindow(stage, now);
     if (this.qwenFixture) return this.dispatchQwenFixture(stage, now);
     const cli = resuming ? this.def.fallback.provider : ['discover', 'implement', 'repair', 'coach'].includes(stage) ? 'claude' : 'codex';
     // usageJson: Claude reports real token usage; noRetry/noFallback: a limit
@@ -1659,7 +1701,7 @@ class MindAutopilot {
     if (repair) { if (a.qwenCoachGrant) { a.qwenCoachGrant = false; a.qwenRepairPaid = false; } else { a.qwenRepairs = (a.qwenRepairs || 0) + 1; a.qwenRepairPaid = true; } }
     a.qwenFiles = q.files; a.implementer = 'qwen';
     const sessionFile = path.join(this.repoRoot, '.symphonee', 'qwen-sessions', this.id + '-' + a.qwenSessionId + '.json');
-    const win = windowEndAfter(this.def.schedule, now), stepEnd = now + this.stepMs - 90000;
+    const win = this.planner() ? this.planner().nextQuietStart(now) : windowEndAfter(this.def.schedule, now), stepEnd = now + this.stepMs - 90000;
     const deadlineAt = a.manual || !win ? stepEnd : Math.min(stepEnd, win);
     // Claude's guidance (with its behaviour test) travels in its OWN field at EVERY stage, and the findings in theirs: inside the objective the
     // worker cut them at 1800 characters, and after a coach the repair stage used to carry the guidance inside the findings (cut under pressure).
@@ -1715,7 +1757,7 @@ class MindAutopilot {
         // The worker says "slot ended" for its deadline, which is the EARLIER of the step time limit and the window end.
         // Wait for the next window only when the window really is closed; a step that ran out of time inside an open
         // window resumes like any other interruption (2026-11-24: a 45-minute step at 16:26 was parked until 14:00 the next day).
-        this.state.nextAt = /slot ended/.test(why) && this.def.schedule && !a.manual && !this.inWindow(now) ? nextWindowStart(this.def.schedule, now) : now + 10 * 60000;
+        this.state.nextAt = /slot ended/.test(why) && this.windowed() && !a.manual && !this.inWindow(now) ? this.nextOpen(now) : now + 10 * 60000;
         this.log('qwen', 'Qwen paused (' + why + '); progress kept, ' + a.waitingStage + ' resumes at ' + new Date(this.state.nextAt).toLocaleString() + ' (' + a.qwenResumes + '/' + q.maxResumes + ')');
         this.save(); return true;
       }
@@ -2391,14 +2433,14 @@ class MindAutopilot {
         + (a.stage === 'repair' && a.review ? '\n\nFindings that were being fixed:\n' + String(a.review).slice(0, 6000) : '');
     }
     a.waitingStage = resume; a.stage = 'budget-wait'; a.taskId = null; a.budgetRef = null; a.parkReason = 'credit';
-    const sched = this.def.schedule;
+    const sched = this.windowed();
     // Use the provider's own reset time when it gives one ("resets 4:10am",
     // "try again in 25 minutes"); otherwise one hour. Measured 2026-11-12:
     // three hourly retries were spent before a reset announced for 4:10am.
     const announced = creditResetAt(why, now);
     let retry = announced ? announced + 2 * 60_000 : now + 60 * 60_000;
-    if (a.creditHits > 8) retry = sched ? nextWindowStart(sched, now + 60_000) : budget.startOfNextDay(now);
-    else if (sched && !inSchedule(sched, retry)) retry = nextWindowStart(sched, retry);
+    if (a.creditHits > 8) retry = sched && !this.planner() ? nextWindowStart(this.def.schedule, now + 60_000) : budget.startOfNextDay(now);
+    else if (sched && !this.openAt(retry)) retry = this.nextHoursOpenAt(retry);
     this.state.nextAt = retry;
     this.report('warning', 'Autopilote ' + this.id + ' : limite d usage pendant ' + resume + ', reprise le ' + new Date(retry).toLocaleString(), ['credit']);
     this.log('credit', 'Provider usage/credit limit reached during ' + resume + ' (' + String(why).replace(/\s+/g, ' ').slice(0, 160)
@@ -2507,10 +2549,10 @@ class MindAutopilot {
         // except one task started by hand ("Lancer une tache maintenant").
         const manual = this.state.manualRunUntil && this.state.manualRunUntil > now;
         if (!manual && !this.inWindow(now)) {
-          const next = nextWindowStart(this.def.schedule, now);
+          const next = this.nextOpen(now);
           if (this.state.nextAt !== next) {
             this.state.nextAt = next;
-            this.log('schedule', 'Outside the work window ' + this.def.schedule.start + '-' + this.def.schedule.end + '; next task at ' + new Date(next).toLocaleString());
+            this.log('schedule', (this.planner() ? 'Day plan: no slot for this pilot now' : 'Outside the work window ' + this.def.schedule.start + '-' + this.def.schedule.end) + '; next task at ' + new Date(next).toLocaleString());
             this.save();
           }
           return this.snapshot();
@@ -2582,8 +2624,8 @@ class MindAutopilot {
           // reservation. The internal token cap only gates provider calls.
           const localVerify = a.waitingStage === 'verify' || a.waitingStage === 'commit'; // both local: no model call
           if (now < this.state.nextAt || (!localVerify && !heldReview && !budget.canDispatch(this.state, now, this.limits))) return this.snapshot();
-          if (localVerify && this.def.schedule && !this.inWindow(now) && !a.manual) return this.parkForWindow(a.waitingStage, now); // keeps 'commit' as 'commit'
-          if (a.ownerMainBase && a.waitingStage === 'code-review' && this.def.schedule && !this.inWindow(now) && !a.manual) return this.parkForWindow('code-review', now);
+          if (localVerify && this.windowed() && !this.inWindow(now) && !a.manual) return this.parkForWindow(a.waitingStage, now); // keeps 'commit' as 'commit'
+          if (a.ownerMainBase && a.waitingStage === 'code-review' && this.windowed() && !this.inWindow(now) && !a.manual) return this.parkForWindow('code-review', now);
           if (a.localSuggestion) {
             const readings = this.readUsage ? this.readUsage(now) : capacity.readAll(this.repoRoot, this.def.capacity || {}, now);
             if (!fallback.localResumeReady(readings, now, a.localSuggestion.at) || !this.orch.providerHealth?.isAvailable('codex')) {
@@ -2657,7 +2699,18 @@ function mountMindAutopilot(addRoute, json, deps) {
   const readDefs = () => { try { return JSON.parse(fs.readFileSync(defsFile, 'utf8')).pilots || {}; } catch (_) { return {}; } };
   const pilots = new Map();
   const peers = () => [...pilots.values()];
-  const make = (id, def) => new MindAutopilot({ ...deps, id, def, peers });
+  // Planificateur de journee partage par tous les pilotes (etat : .symphonee/day-plan.json). La limite 7 jours vient de la mesure reelle de Claude ;
+  // une mesure absente, invalide ou vieille de plus de 6 h n'est pas utilisee (le planificateur le dit et ne bloque rien a ce titre).
+  const dayPlanner = require('./day-planner').create({ file: path.join(deps.repoRoot, '.symphonee', 'day-plan.json'),
+    readUsage: (now) => {
+      try {
+        const r = capacity.readAll(deps.repoRoot, {}, now).claude;
+        if (!capacity.validReading(r, now) || now - r.readAt > 6 * 3600000) return null;
+        const w = capacity.usedNow(r, now), s = w && w['7 jours'];
+        return s ? { usedPct: s.usedPct, resetsAt: s.resetsAt, readAt: r.readAt } : null;
+      } catch (_) { return null; }
+    } });
+  const make = (id, def) => new MindAutopilot({ ...deps, id, def, peers, dayPlanner });
   pilots.set('default', make('default', readDefs().default || {}));
   for (const [id, def] of Object.entries(readDefs())) {
     if (id === 'default' || !PILOT_ID.test(id)) continue;
@@ -2710,6 +2763,41 @@ function mountMindAutopilot(addRoute, json, deps) {
       try { if (deps.broadcast) deps.broadcast({ type: 'decisions-changed' }); } catch (_) {}
       setTimeout(() => { p.tick().catch(() => {}); }, 50);
       json(res, { ok: true, decision: r.decision, view: decisionsView() });
+    } catch (e) { json(res, { ok: false, error: e.message }, 400); }
+  });
+  // Planificateur de journee. Lecture : le telephone peut la voir (aucun secret, que des mesures). Reglage : PC seulement (jamais dans la liste d'ecriture du telephone).
+  addRoute('GET', '/api/mind/day-plan', (req, res) => {
+    const now = Date.now();
+    json(res, { ...dayPlanner.view(peers().map((p) => p.planFacts(now)), now), file: 'day-plan.json' });
+  });
+  // Faits de la page Accueil du telephone (lecture seule) : historique, activite, mesures de Claude et Codex, etat reel de Qwen (LM Studio).
+  addRoute('POST', '/api/mind/day-plan', async (req, res) => {
+    try {
+      const body = await readBody(req), patchCfg = {};
+      if (body.enabled !== undefined) patchCfg.enabled = body.enabled === true;
+      if (body.priority !== undefined) {
+        const ids = Array.isArray(body.priority) ? body.priority.map(String) : [];
+        if (ids.some((id) => !pilots.has(id))) throw new Error('unknown pilot in priority');
+        patchCfg.priority = ids;
+      }
+      if (body.spread !== undefined) patchCfg.spread = body.spread !== false; // false = pas de plafond par jour : seule la limite 7 jours (100 - reservePct) retient les pilotes
+      if (body.share !== undefined) patchCfg.share = body.share !== false; // false = ancien relais par priorite ; true (defaut) = heures ouvertes partagees a parts egales
+      if (body.reservePct !== undefined) { const n = Number(body.reservePct); if (!Number.isFinite(n) || n < 0 || n > 90) throw new Error('reservePct must be 0-90'); patchCfg.reservePct = n; }
+      if (body.quiet !== undefined) {
+        if (!Array.isArray(body.quiet) || body.quiet.length > 6) throw new Error('quiet must be a list of at most 6 blocks');
+        const ok = require('./day-planner').settings({ quiet: body.quiet }).quiet;
+        if (ok.length !== body.quiet.length) throw new Error('every quiet block needs {start:"HH:MM", end:"HH:MM"} with start != end');
+        patchCfg.quiet = ok;
+      }
+      const was = dayPlanner.enabled();
+      dayPlanner.setConfig(patchCfg);
+      if (!was && dayPlanner.enabled()) peers().forEach((p) => { try { p.releaseLegacyWait(Date.now()); } catch (_) {} });
+      // Un reglage change (plafond par jour, marge, plages) : les attentes causees par le plan sont levees, le plan re-decide.
+      if (dayPlanner.enabled()) peers().forEach((p) => { try { p.releasePlanWait(Date.now()); } catch (_) {} });
+      peers().forEach((p) => { try { p.log('schedule', 'Planificateur de journee : ' + Object.keys(patchCfg).join(', ') + ' modifie'); p.save(); } catch (_) {} });
+      setTimeout(() => { peers().forEach((p) => p.tick().catch(() => {})); }, 50);
+      const now = Date.now();
+      json(res, { ok: true, ...dayPlanner.view(peers().map((p) => p.planFacts(now)), now) });
     } catch (e) { json(res, { ok: false, error: e.message }, 400); }
   });
   // The owner's policy for one category of one pilot: 'auto' or 'ask'. Sensitive categories cannot be set to 'auto'.
