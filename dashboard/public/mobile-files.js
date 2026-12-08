@@ -17,7 +17,7 @@ window.SymMobilePages.files = function (M, repo, box) {
   }
 
   function open(path) {
-    box.replaceChildren(M.muted('Chargement...'));
+    box.replaceChildren(M.muted('Chargement…'));
     M.quiet(M.getJson(url('file', path))).then(function (r) {
       var nodes = [button('Retour', function () { show(parent(path)); }), M.muted('/' + path)];
       nodes.push(r && r.ok ? M.pre(M.clip(r.text, 20000)) : M.muted('Fichier non affichable (' + (r && r.code ? r.code : 'erreur') + ')'));
@@ -26,9 +26,9 @@ window.SymMobilePages.files = function (M, repo, box) {
   }
 
   function show(path) {
-    box.replaceChildren(M.muted('Chargement...'));
+    box.replaceChildren(M.muted('Chargement…'));
     M.quiet(M.getJson(url('files', path))).then(function (r) {
-      if (!r || !r.ok) { box.replaceChildren(M.muted('Acces refuse ou introuvable (' + (r && r.code ? r.code : 'erreur') + ')')); return; }
+      if (!r || !r.ok) { box.replaceChildren(M.muted('Accès refusé ou introuvable (' + (r && r.code ? r.code : 'erreur') + ')')); return; }
       var nodes = [M.muted('/' + path)];
       if (path) nodes.push(button('Dossier parent', function () { show(parent(path)); }));
       var list = M.h('div', 'chips');

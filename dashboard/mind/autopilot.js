@@ -2771,6 +2771,14 @@ function mountMindAutopilot(addRoute, json, deps) {
     json(res, { ...dayPlanner.view(peers().map((p) => p.planFacts(now)), now), file: 'day-plan.json' });
   });
   // Faits de la page Accueil du telephone (lecture seule) : historique, activite, mesures de Claude et Codex, etat reel de Qwen (LM Studio).
+  // Faits de la page Accueil du telephone (lecture seule) : historique, activite, mesures de Claude et Codex, etat reel de Qwen (LM Studio).
+  addRoute('GET', '/api/mind/home-facts', async (req, res) => {
+    try { json(res, await require('./home-facts').buildHomeFacts({ pilots: peers(), repoRoot: deps.repoRoot })); }
+    catch (e) { json(res, { error: String(e && e.message || e).slice(0, 200) }, 500); }
+  });
+  // Page Mind du telephone : graphe agrege, evolution, progression de Qwen, lecons (lecture seule, voir mind-routes-mobile.js).
+  require('./mind-routes-mobile').register({ addRoute, json, repoRoot: deps.repoRoot, peers, getSpace: deps.getSpace, getDecisions: decisionsView,
+    getDayPlan: () => { const now = Date.now(); return dayPlanner.view(peers().map((p) => p.planFacts(now)), now); } });
   addRoute('POST', '/api/mind/day-plan', async (req, res) => {
     try {
       const body = await readBody(req), patchCfg = {};

@@ -100,7 +100,7 @@ test('liste blanche : le telephone ne peut JAMAIS approuver ses propres commande
 
 test('liste blanche : les lectures et les trois ecritures prevues passent', () => {
   const d = (method, pathname) => g.decide(req('pc.tail1234.ts.net'), { method, pathname, cookieValue: 'valid.session', check, allowedOrigin: ORIGIN });
-  for (const p of ['/mobile', '/mobile.js', '/api/busy', '/api/orchestrator/agents', '/api/mind/stats', '/api/learnings', '/api/repos', '/api/git/status', '/api/permissions/pending', '/ws', '/xterm.js']) {
+  for (const p of ['/mobile', '/mobile.js', '/mobile-ui.js', '/mobile-home-model.js', '/api/mind/home-facts', '/api/mind/day-plan', '/api/busy', '/api/orchestrator/agents', '/api/mind/stats', '/api/learnings', '/api/repos', '/api/git/status', '/api/permissions/pending', '/ws', '/xterm.js']) {
     assert.equal(d('GET', p).allow, true, 'GET ' + p);
   }
   for (const p of ['/api/remote/logout', '/api/remote/terminal/command', '/api/mind/recall']) assert.equal(d('POST', p).allow, true, 'POST ' + p);
@@ -111,6 +111,38 @@ test('liste blanche : une ecriture sur une route de lecture, ou une lecture sur 
   assert.equal(d('POST', '/api/busy').allow, false);
   assert.equal(d('DELETE', '/api/learnings').allow, false);
   assert.equal(d('GET', '/api/remote/terminal/command').allow, false);
+});
+
+test('terminaux : le telephone LIT la liste, l historique de sortie et celui de ses instructions ; il n ecrit nulle part ailleurs que par la commande approuvee', () => {
+  const d = (method, pathname, cookie = 'valid.session') => g.decide(req('pc.tail1234.ts.net'), { method, pathname, cookieValue: cookie, check, allowedOrigin: ORIGIN });
+  for (const p of ['/api/remote/terminals', '/api/remote/terminal/buffer', '/api/remote/terminal/history', '/mobile-terminal.js', '/mobile-terminal-model.js']) {
+    assert.equal(d('GET', p).allow, true, 'GET ' + p);
+    assert.equal(d('GET', p, null).allow, false, 'sans session : ' + p);
+    for (const m of ['POST', 'PUT', 'DELETE']) assert.equal(d(m, p).allow, false, m + ' ' + p);
+  }
+  for (const p of ['/api/terminal/input', '/api/terminals', '/api/orchestrator/inject', '/api/remote/terminal/interrupt', '/api/remote/terminal/kill']) {
+    assert.equal(d('POST', p).allow, false, 'POST ' + p); assert.equal(d('GET', p).allow, false, 'GET ' + p);
+  }
+});
+
+test('page Mind : le telephone LIT les cinq vues agregees et leurs fichiers, jamais en ecriture, jamais le graphe entier ni la route de construction', () => {
+  const d = (method, pathname, cookie = 'valid.session') => g.decide(req('pc.tail1234.ts.net'), { method, pathname, cookieValue: cookie, check, allowedOrigin: ORIGIN });
+  for (const p of ['/api/mind/overview', '/api/mind/subgraph', '/api/mind/evolution', '/api/mind/qwen-progress', '/api/mind/lessons', '/mobile-mind.js', '/mobile-mind-model.js']) {
+    assert.equal(d('GET', p).allow, true, 'GET ' + p);
+    assert.equal(d('GET', p, null).allow, false, 'sans session : ' + p);
+    for (const m of ['POST', 'PUT', 'DELETE']) assert.equal(d(m, p).allow, false, m + ' ' + p);
+  }
+  for (const p of ['/api/mind/graph', '/api/mind/community', '/api/mind/build', '/api/mind/teach', '/api/mind/update', '/api/mind/node']) assert.equal(d('GET', p).allow, false, 'reste ferme : ' + p);
+});
+
+test('page Autopilotes : le telephone LIT supervision, missions, statistiques et decisions ; il ne demarre, n arrete ni ne reprend aucun pilote', () => {
+  const d = (method, pathname, cookie = 'valid.session') => g.decide(req('pc.tail1234.ts.net'), { method, pathname, cookieValue: cookie, check, allowedOrigin: ORIGIN });
+  for (const p of ['/api/mind/autopilot-view', '/api/mind/missions', '/api/mind/autopilot-stats', '/api/mind/autopilot-inbox', '/mobile-autopilot.js', '/mobile-autopilot-model.js']) {
+    assert.equal(d('GET', p).allow, true, 'GET ' + p); assert.equal(d('GET', p, null).allow, false, 'sans session : ' + p);
+    for (const m of ['POST', 'PUT', 'DELETE']) assert.equal(d(m, p).allow, false, m + ' ' + p);
+  }
+  for (const p of ['/api/mind/autopilot/stop', '/api/mind/autopilot/resume', '/api/mind/autopilot/run-now', '/api/mind/autopilot/tick', '/api/mind/autopilot/configure', '/api/mind/autopilot/enqueue', '/api/mind/autopilot/acknowledge', '/api/mind/autopilots', '/api/mind/autopilot/grants/revoke', '/api/mind/day-plan']) assert.equal(d('POST', p).allow, false, 'POST reste ferme : ' + p);
+  assert.equal(d('POST', '/api/mind/autopilot/decisions/answer').allow, true, 'la seule ecriture : repondre a une decision');
 });
 
 test('page d accueil du bureau : le telephone est redirige vers /mobile', () => {

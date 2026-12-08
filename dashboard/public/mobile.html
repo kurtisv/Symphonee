@@ -2,24 +2,38 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#121212">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#080F1C">
 <link rel="manifest" href="/mobile.webmanifest">
+<link rel="icon" href="/icon.png" type="image/png">
 <link rel="stylesheet" href="/xterm.css">
 <link rel="stylesheet" href="/mobile.css">
 <title>Symphonee Mobile</title>
 </head>
 <body>
-<header class="top"><h1>Symphonee</h1><span id="status">...</span><button id="gear" class="gear" aria-label="Reglages">Reglages</button></header>
+<header class="top">
+  <div class="brand"><span class="mark" aria-hidden="true"></span><div class="brand-t"><h1>Symphonee</h1><span id="sync" class="sync">Synchronisation…</span></div></div>
+  <span id="status" role="status">…</span>
+  <button id="bell" class="gear bell" aria-label="Alertes" type="button"><span id="bellCount" class="badge" hidden></span></button>
+  <button id="gear" class="gear" aria-label="Réglages" type="button">Réglages</button>
+</header>
 <main id="content" aria-live="polite"></main>
-<nav class="nav-bar" aria-label="Navigation">
-  <button class="col" data-page="home">Accueil</button>
-  <button class="col" data-page="terminal">Terminal</button>
-  <button class="col" data-page="mind">Mind</button>
-  <button class="col" data-page="autopilotes">Autopilotes</button>
-  <button class="col" data-page="projets">Projets</button>
+<nav class="nav-bar" aria-label="Navigation principale">
+  <button class="col" data-page="home" type="button">Accueil</button>
+  <button class="col" data-page="terminal" type="button">Terminal</button>
+  <button class="col" data-page="mind" type="button">Mind</button>
+  <button class="col" data-page="autopilotes" type="button">Autopilotes</button>
+  <button class="col" data-page="projets" type="button">Projets</button>
 </nav>
 <script src="/xterm.js"></script>
+<script src="/mobile-ui.js"></script>
+<script src="/mobile-home-model.js"></script>
+<script src="/mobile-terminal-model.js"></script>
+<script src="/mobile-terminal.js"></script>
+<script src="/mobile-mind-model.js"></script>
+<script src="/mobile-mind.js"></script>
+<script src="/mobile-autopilot-model.js"></script>
+<script src="/mobile-autopilot.js"></script>
 <script src="/mobile-settings.js"></script>
 <script src="/mobile-files.js"></script>
 <script src="/mobile.js"></script>
