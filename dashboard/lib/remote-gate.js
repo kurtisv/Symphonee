@@ -31,7 +31,7 @@ const REMOTE_GET_ALLOW = new Set([
   '/ws', // WebSocket upgrade (terminal output); its own checks are in server.js
   '/api/busy', '/api/startup/status', '/api/ui/context', '/api/remote/session',
   '/api/orchestrator/agents', '/api/orchestrator/tasks', '/api/orchestrator/task',
-  '/api/mind/stats', '/api/mind/wakeup', '/api/mind/autopilots', '/api/mind/autopilot', '/api/mind/autopilot/decisions',
+  '/api/mind/stats', '/api/mind/wakeup', '/api/mind/autopilots', '/api/mind/autopilot', '/api/mind/autopilot/decisions', '/api/mind/day-plan',
   '/api/learnings', '/api/jobs', '/api/ledger', '/api/repos',
   '/api/git/status', '/api/git/branches', '/api/git/log',
   '/api/permissions/pending', '/api/github/pulls',
