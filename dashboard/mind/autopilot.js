@@ -17,6 +17,7 @@ const guard = require('./autopilot-verify');
 const behaviorGate = require('./behavior-gate');
 const verifiedSolutions = require('./verified-solutions');
 const owner = require('./autopilot-owner');
+const generated = require('./autopilot-generated');
 const tq = require('./qwen-teaching');
 const freellmTeacher = require('./freellm-teacher');
 const applicability = require('./lesson-applicability');
@@ -923,7 +924,7 @@ class MindAutopilot {
     const top = repoTopLevel(a.worktree.path);
     if (!top || top === repoTopLevel(this.state.repoPath)) throw new Error('Kept worktree is missing or not isolated: ' + a.worktree.path);
     if (!changedFiles(a.worktree.path, a.baseSha)) throw new Error('The kept worktree has no change to verify');
-    const hits = guard.protectedHits(guard.changedPaths(a.worktree.path, a.baseSha, { skip: this.def.linkDirs }), this.def.protectedPaths);
+    const hits = this.protectedChanges(a);
     if (hits.length) throw new Error('Protected path modified in the kept worktree: ' + hits.slice(0, 6).join(', '));
     if (!this.state.consent?.worktreeWrites) throw new Error('Worktree write consent missing');
     a.links = guard.linkDirs(this.state.repoPath, a.worktree.path, this.def.linkDirs);
@@ -1071,6 +1072,7 @@ class MindAutopilot {
   }
   guardText() {
     return [this.lessonsText(), this.def.protectedPaths.length ? 'PROTECTED PATHS (never create, modify or delete a file whose path matches one of these case-insensitive patterns; a task that needs one must be rejected): ' + JSON.stringify(this.def.protectedPaths) : '',
+      generated.note(this.state.repoPath),
       this.def.governance ? 'REPOSITORY GOVERNANCE (follow it; it takes precedence over generic advice above):\n' + this.def.governance : '',
       owner.decisionsText(this.state.active && this.state.active.ownerDecisions)].filter(Boolean).join('\n\n');
   }
@@ -1468,6 +1470,16 @@ class MindAutopilot {
     this.save();
     return this.snapshot();
   }
+  // The protected paths this task changed, without the generated documents that hold only their generator's output (see autopilot-generated.js).
+  protectedChanges(a) {
+    return generated.exempt(a.worktree.path, a.baseSha, guard.protectedHits(guard.changedPaths(a.worktree.path, a.baseSha, { skip: this.def.linkDirs }), this.def.protectedPaths));
+  }
+  regenerateDocs(a) {
+    try {
+      const done = generated.regenerate(a.worktree.path, a.baseSha);
+      if (done.length) this.log('generated', 'Blocs calcules regeneres par Symphonee : ' + done.join(', '));
+    } catch (e) { this.log('generated', 'Regeneration impossible : ' + String(e.message || e).slice(0, 160)); }
+  }
   // A protected-path request bound to every protected path AND its content (another content is another operation).
   protectedRequest(a, hits) {
     const content = hits.slice().sort().map((p) => p + '=' + (fs.existsSync(path.join(a.worktree.path, p)) ? (() => { try { return git(a.worktree.path, ['hash-object', '--', p]); } catch (_) { return '?'; } })() : 'deleted')).join(';');
@@ -1494,7 +1506,7 @@ class MindAutopilot {
   // The independent review had passed and the owner authorized the protected change it contains: commit it as the review saw it.
   commitAfterOwner(a, now = Date.now()) {
     // The protected paths under the CURRENT rules: anything not covered by an authorization of exactly this content is asked first.
-    const hits = guard.protectedHits(guard.changedPaths(a.worktree.path, a.baseSha, { skip: this.def.linkDirs }), this.def.protectedPaths);
+    const hits = this.protectedChanges(a);
     if (hits.length) {
       const req = this.protectedRequest(a, hits), k = owner.operationKey(req);
       if (!(a.ownerAsks && a.ownerAsks[k] && a.ownerAsks[k].answered === 'allowed')) return this.ownerRequest(a, req, 'code-review', now, { resumeAt: 'commit' });
@@ -2309,7 +2321,8 @@ class MindAutopilot {
       if (!changedFiles(a.worktree.path, a.baseSha)) {
         throw new Error('No Git changes despite Claude completion. Claude said: ' + String(raw || '').replace(/\s+/g, ' ').slice(0, 600));
       }
-      const hits = guard.protectedHits(guard.changedPaths(a.worktree.path, a.baseSha, { skip: this.def.linkDirs }), this.def.protectedPaths);
+      this.regenerateDocs(a);
+      const hits = this.protectedChanges(a);
       if (hits.length) {
         const req = this.protectedRequest(a, hits);
         if (!(a.ownerAsks && a.ownerAsks[owner.operationKey(req)] && a.ownerAsks[owner.operationKey(req)].answered === 'allowed')) return this.ownerRequest(a, req, a.stage, now, { resumeAt: 'verify' });
@@ -2328,7 +2341,7 @@ class MindAutopilot {
       this.trace('review', { by: 'codex', verdict: v || 'NONE', findings: v === 'PASS' ? '' : String(raw || '').replace(/\s+/g, ' ').slice(0, 400) });
       if (v === 'PASS') {
         if (!changedFiles(a.worktree.path, a.baseSha)) throw new Error('Review passed with no diff');
-        const pHits = guard.protectedHits(guard.changedPaths(a.worktree.path, a.baseSha, { skip: this.def.linkDirs }), this.def.protectedPaths);
+        const pHits = this.protectedChanges(a);
         if (pHits.length) {
           const req = this.protectedRequest(a, pHits);
           // The review already PASSED: an authorization goes straight to the commit (no second review), unless the worktree or the base changed.
@@ -2378,6 +2391,7 @@ class MindAutopilot {
     a.verify = { running: true, startedAt: Date.now(), results: [], current: null, lint: [] };
     this.log('verify', 'Local verification started: diff lint' + this.def.verify.map(v => ', ' + v.name).join(''));
     this.save();
+    this.regenerateDocs(a);
     const cwd = a.worktree.path, base = a.baseSha;
     // Every check output (proof, checks, retry, flaky names, errors) goes on into the review, the log, lessons, Qwen's
     // repair prompt and the coach: it is masked at ONE point, below, from the secret files seen before and after.
@@ -2507,7 +2521,7 @@ class MindAutopilot {
       if (!a.worktree?.path || !a.baseSha || !a.plan || !a.planVerdict) return stop('missing-approved-handoff-state');
       if (repoTopLevel(a.worktree.path) === this.state.repoPath || !repoTopLevel(a.worktree.path)) return stop('worktree-isolation-failed');
       if (a.mainFingerprint !== worktreeFingerprint(this.state.repoPath, { head: false })) return stop('main-checkout-changed');
-      const hits = guard.protectedHits(guard.changedPaths(a.worktree.path, a.baseSha, { skip: this.def.linkDirs }), this.def.protectedPaths);
+      const hits = this.protectedChanges(a);
       if (hits.length || guard.diffLint(a.worktree.path, a.baseSha).length) return stop('handoff-security-or-path-violation');
       a.handoff.fingerprint = worktreeFingerprint(a.worktree.path);
       a.handoff.worktree = a.worktree.path; a.handoff.baseSha = a.baseSha;
