@@ -12,7 +12,7 @@ test('offline review preflight fails closed on altered container permissions',()
   }
   for(const mutate of [x=>x.HostConfig.CgroupnsMode='host',x=>x.HostConfig.UsernsMode='host',x=>x.Config.Env.push('X=opaque')]) { const bad=fixture(); mutate(bad); assert.throws(()=>verifyOfflineReviewContainer(bad,'sha256:fixture')); }
 });
-test('real Docker container is inspected before an offline disposable probe', {timeout:30000}, ()=>{
+test('real Docker container is inspected before an offline disposable probe', {timeout:30000, skip: cp.spawnSync('docker',['info'],{timeout:10000,windowsHide:true}).status!==0 && 'no Docker daemon'}, ()=>{
   const name='sym-review-offline-'+crypto.randomBytes(8).toString('hex');
   const image='ghcr.io/qwenlm/qwen-code:0.27.3';
   const call=(...args)=>cp.execFileSync('docker',args,{encoding:'utf8',timeout:15000,windowsHide:true,stdio:['ignore','pipe','pipe']});
