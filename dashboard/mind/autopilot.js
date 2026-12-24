@@ -1495,7 +1495,7 @@ class MindAutopilot {
     let note = 'THE BASE MOVED since the task was suspended (' + a.ownerMainBase.slice(0, 10) + ' -> ' + base.slice(0, 10) + '): the checks run again.';
     if (a.worktree && fs.existsSync(a.worktree.path)) {
       const work = worktreeSnapshotCommit(a.worktree.path);
-      const m = work ? runGit(a.worktree.path, ['merge-tree', '--write-tree', '--quiet', base, work]) : { status: 2 };
+      const m = work ? runGit(a.worktree.path, ['merge-tree', '--write-tree', base, work]) : { status: 2 };
       note += m.status === 1 ? ' WARNING: the change CONFLICTS with the new base (CONFLIT avec la nouvelle base).' : m.status === 0 ? ' The change still merges cleanly onto it.' : ' Whether it still merges could not be checked.';
     }
     a.review = note + '\n' + String(a.review || '').replace(/^THE BASE MOVED[^\n]*\n/, '');

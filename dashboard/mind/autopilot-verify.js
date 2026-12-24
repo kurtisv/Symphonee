@@ -27,6 +27,19 @@ function safeRel(rel) {
   }
   return p;
 }
+// Outside Windows the link is a symbolic link, which a "name/" ignore rule does not match: git would
+// see it as new work (and could commit it, or fail to hash it). Only for a folder the repository
+// already ignores, exclude the exact name locally (info/exclude is never committed).
+function excludeLink(repoPath, rel) {
+  if (process.platform === 'win32') return;
+  if (spawnSync('git', ['check-ignore', '-q', rel + '/'], { cwd: repoPath }).status !== 0) return;
+  const file = path.resolve(repoPath, runGit(repoPath, ['rev-parse', '--git-path', 'info/exclude']).trim());
+  const line = '/' + rel;
+  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  if (text.split(/\r?\n/).includes(line)) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, (text && !text.endsWith('\n') ? '\n' : '') + line + '\n');
+}
 function linkDirs(repoPath, worktreePath, dirs = []) {
   const made = [];
   for (const d of dirs) {
@@ -35,6 +48,7 @@ function linkDirs(repoPath, worktreePath, dirs = []) {
     const link = path.join(worktreePath, rel);
     if (!fs.existsSync(target) || fs.existsSync(link)) continue;
     fs.mkdirSync(path.dirname(link), { recursive: true });
+    excludeLink(repoPath, rel);
     fs.symlinkSync(target, link, 'junction');
     made.push(rel);
   }

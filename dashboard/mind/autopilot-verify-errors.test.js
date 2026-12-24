@@ -42,7 +42,7 @@ test('a match split between two chunks is counted once, and none is lost', async
 test('the count is not limited by the 200000-character memory buffer', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sym-verr-'));
   try {
-    const script = "const nl = " + NL + "; const l = 'error TS2339 ' + 'x'.repeat(90) + nl; for (let i = 0; i < 4000; i++) process.stdout.write(l); process.exit(1)"; // ~400 KB, far beyond the buffer
+    const script = "const nl = " + NL + "; const l = 'error TS2339 ' + 'x'.repeat(90) + nl; for (let i = 0; i < 4000; i++) process.stdout.write(l); process.exitCode = 1"; // ~400 KB, far beyond the buffer
     const r = await runVerify(dir, [{ name: 'types', cmd: [process.execPath, '-e', script], timeoutMs: 30000 }]);
     assert.equal(r.results[0].errors, 4000);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
