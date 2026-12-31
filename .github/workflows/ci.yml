@@ -52,4 +52,8 @@ jobs:
         run: git diff --exit-code -- dashboard/public
 
       - name: Run tests
+        env:
+          # The Windows default is a short 8.3 path (RUNNER~1) that never matches what git reports.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: npm run test:all
