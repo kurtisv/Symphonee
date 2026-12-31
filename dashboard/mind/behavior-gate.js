@@ -100,7 +100,7 @@ function runCmd(cmd, cwd, files, timeoutMs) {
 }
 // Removes a scratch checkout without ever following a link into the real one. Returns false when something had to be left behind.
 async function removeScratch(repo, tmp, links) {
-  for (const l of links) { try { const p = path.join(tmp, l); if (fs.lstatSync(p).isSymbolicLink()) fs.rmdirSync(p); } catch { try { cp.spawnSync('cmd', ['/c', 'rmdir', path.join(tmp, l)], { windowsHide: true, timeout: 10000 }); } catch { /* left for the OS temp cleaner */ } } }
+  for (const l of links) { try { const p = path.join(tmp, l); if (fs.lstatSync(p).isSymbolicLink()) { try { fs.rmdirSync(p); } catch { fs.unlinkSync(p); } } } catch { try { cp.spawnSync('cmd', ['/c', 'rmdir', path.join(tmp, l)], { windowsHide: true, timeout: 10000 }); } catch { /* left for the OS temp cleaner */ } } }
   const stillLinked = links.some((l) => { try { return fs.lstatSync(path.join(tmp, l)).isSymbolicLink(); } catch { return false; } });
   if (stillLinked) return false; // never delete through a link that could not be removed
   const rm = await git(repo, ['worktree', 'remove', '--force', tmp]);

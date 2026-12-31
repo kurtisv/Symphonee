@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { buildGeminiEnv, classifyProbe, probeGemini, probeGeminiSync } = require('./gemini-runtime');
 
-test('Gemini environment prepends Symphonee Node and preserves PATH casing', () => {
+test('Gemini environment prepends Symphonee Node and preserves PATH casing', { skip: process.platform !== 'win32' && 'Windows PATH syntax' }, () => {
   const env = buildGeminiEnv({ Path: 'C:\\OldNode;C:\\Tools', KEEP: 'yes' }, 'C:\\ModernNode\\node.exe');
   assert.equal(env.Path, 'C:\\ModernNode;C:\\OldNode;C:\\Tools');
   assert.equal(env.KEEP, 'yes');

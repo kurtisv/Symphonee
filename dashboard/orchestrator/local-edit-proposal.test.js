@@ -11,12 +11,12 @@ function fixture(t, text = 'function add(a,b) { return a - b; }\n') {
   fs.writeFileSync(path.join(root, 'calc.js'), text);
   return root;
 }
-test('exact replacement stays in memory and carries the original hash', t => {
+test('exact replacement stays in memory and carries the original hash', { skip: process.platform !== 'win32' && 'the target reader is Windows-only' }, t => {
   const root = fixture(t), snap = readTarget(root, 'calc.js', { protectedHits: () => [] });
   const out = validateProposal(snap, { path: 'calc.js', baseSha256: snap.sha256, oldText: 'return a - b;', newText: 'return a + b;' });
   assert.match(out.content, /a \+ b/); assert.match(fs.readFileSync(path.join(root, 'calc.js'), 'utf8'), /a - b/);
 });
-test('refuses stale hashes, invented paths and ambiguous old text', t => {
+test('refuses stale hashes, invented paths and ambiguous old text', { skip: process.platform !== 'win32' && 'the target reader is Windows-only' }, t => {
   const root = fixture(t, 'x x'), snap = readTarget(root, 'calc.js', { protectedHits: () => [] });
   assert.throws(() => validateProposal(snap, { path: 'calc.js', baseSha256: snap.sha256, oldText: 'x', newText: 'y' }));
   assert.throws(() => validateProposal(snap, { path: 'else.js', baseSha256: snap.sha256, oldText: 'x x', newText: 'y' }));
@@ -28,7 +28,7 @@ test('refuses traversal, Git internals and protected paths', t => {
   assert.throws(() => readTarget(root, 'calc.js'));
   assert.throws(() => readTarget(root, 'calc.js', { protectedHits: x => x }));
 });
-test('untrusted model output cannot choose another file or bypass the exact match', async t => {
+test('untrusted model output cannot choose another file or bypass the exact match', { skip: process.platform !== 'win32' && 'the target reader is Windows-only' }, async t => {
   const root = fixture(t), snap = readTarget(root, 'calc.js', { protectedHits: () => [] });
   await assert.rejects(requestProposal(snap, 'Fix add', async () => ({ json: { path: '../outside', baseSha256: snap.sha256, oldText: 'return a - b;', newText: 'return a + b;' } })));
   await assert.rejects(requestProposal(snap, 'Fix add', async () => ({ json: { decision: 'NO_CHANGE' } })));

@@ -23,7 +23,7 @@ function projectOf(cwd, repos) {
     if ((c === r || c.startsWith(r + '\\')) && (!best || r.length > best.len)) best = { name, len: r.length };
   }
   if (best) return best.name;
-  const last = path.basename(String(cwd).replace(/[\\/]+$/, ''));
+  const last = path.win32.basename(String(cwd).replace(/[\\/]+$/, ''));
   return last || null;
 }
 

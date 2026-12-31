@@ -154,12 +154,12 @@ test('_trimToSentence cuts a token-capped mid-word tail back to the last sentenc
 
 test('_deriveActions turns cited notes/docs/tasks into follow-up actions', () => {
   const sources = [
-    { id: 'n1', kind: 'note', label: 'Launch Plan', file: 'C:\\repo\\notes\\_global\\Launch Plan.md' },
-    { id: 'n1b', kind: 'note', label: 'Launch Plan dup', file: 'C:\\repo\\notes\\_global\\Launch Plan.md' },
-    { id: 'd1', kind: 'doc', label: 'README', file: 'C:\\repo\\docs\\README.md' },
+    { id: 'n1', kind: 'note', label: 'Launch Plan', file: path.resolve('repo', 'notes', '_global', 'Launch Plan.md') },
+    { id: 'n1b', kind: 'note', label: 'Launch Plan dup', file: path.resolve('repo', 'notes', '_global', 'Launch Plan.md') },
+    { id: 'd1', kind: 'doc', label: 'README', file: path.resolve('repo', 'docs', 'README.md') },
     { id: 'm1', kind: 'memory', label: 'a card', file: null },
   ];
-  const acts = la._deriveActions(sources, { successes: [{ id: 'task9' }] }, ['C:\\repo']);
+  const acts = la._deriveActions(sources, { successes: [{ id: 'task9' }] }, [path.resolve('repo')]);
   assert.equal(acts.length, 3);
   assert.deepEqual(acts.map(a => a.type), ['open-note', 'open-file', 'open-task']);
   assert.equal(acts[0].name, 'Launch Plan');
@@ -169,10 +169,10 @@ test('_deriveActions turns cited notes/docs/tasks into follow-up actions', () =>
 
 test('_deriveActions skips files outside the viewer roots (no dead chips)', () => {
   const sources = [
-    { id: 'd1', kind: 'doc', label: 'elsewhere', file: 'D:\\other\\README.md' },
-    { id: 'd2', kind: 'doc', label: 'inside', file: 'C:\\repo\\CHANGELOG.md' },
+    { id: 'd1', kind: 'doc', label: 'elsewhere', file: path.resolve('other', 'README.md') },
+    { id: 'd2', kind: 'doc', label: 'inside', file: path.resolve('repo', 'CHANGELOG.md') },
   ];
-  const acts = la._deriveActions(sources, {}, ['C:\\repo']);
+  const acts = la._deriveActions(sources, {}, [path.resolve('repo')]);
   assert.equal(acts.length, 1);
   assert.equal(acts[0].path, 'CHANGELOG.md');
 });

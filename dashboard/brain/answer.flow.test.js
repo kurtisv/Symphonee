@@ -26,6 +26,7 @@ const path = require('path');
 const llm = require('../lib/llm');
 const store = require('../mind/store');
 const recallMod = require('../mind/recall');
+const health = require('../lib/ollama-health');
 const answer = require('./answer');
 
 const FIXTURE_GRAPH = {
@@ -48,6 +49,8 @@ test.beforeEach(() => {
   _orig.chatOllama = llm.chatOllama;
   _orig.loadGraph = store.loadGraph;
   _orig.recall = recallMod.recall;
+  _orig.ensureReady = health.ensureReady;
+  health.ensureReady = async () => ({ ok: true }); // no real Ollama needed
 
   llm.chatOllama = async (messages) => {
     const sys = (messages && messages[0] && messages[0].content) || '';
@@ -63,6 +66,7 @@ test.afterEach(() => {
   llm.chatOllama = _orig.chatOllama;
   store.loadGraph = _orig.loadGraph;
   recallMod.recall = _orig.recall;
+  health.ensureReady = _orig.ensureReady;
   NEXT_TRIAGE = NEXT_SYNTH = NEXT_LOCAL = NEXT_HITS = null;
 });
 
